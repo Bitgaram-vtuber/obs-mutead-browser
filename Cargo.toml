@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mutead-filter-core",
+    "crates/mutead-filter-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "0BSD"
+repository = "https://github.com/Bitgaram-vtuber/obs-mutead-browser"
+authors = ["Bitgaram"]
+
+[workspace.dependencies]
+adblock = { version = "0.14.0", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+arc-swap = "1.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+panic = "unwind"
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.dev]
+panic = "unwind"
