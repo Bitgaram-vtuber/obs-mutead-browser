@@ -1,0 +1,23 @@
+# Build outputs
+/build/
+/out/
+/cmake-build-*/
+/target/
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.obj
+
+# CMake fetch caches
+_deps/
+
+# Editors / OS
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+desktop.ini
+.DS_Store
