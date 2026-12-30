@@ -1,0 +1,268 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  OBS_VERSION: "33.1.0"
+  OBS_TARBALL_SHA256: "a61419aec0b26f0663819e89ffd3ccb52f6db38640e6fb9d02a74d95ef4b3543"
+  OBS_DEPS_VERSION: "2026-10-23"
+  CBINDGEN_VERSION: "0.29.4"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Rust tests & FFI header check
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Run Rust unit tests
+        run: cargo test --workspace --locked
+
+      - name: Cache cbindgen
+        id: cbindgen-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cbindgen.exe
+          key: cbindgen-${{ env.CBINDGEN_VERSION }}-windows-v1
+
+      - name: Install cbindgen
+        if: steps.cbindgen-cache.outputs.cache-hit != 'true'
+        run: cargo install cbindgen --version ${{ env.CBINDGEN_VERSION }} --locked
+
+      - name: Verify generated C header is up to date
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP "mutead_filter_check.h"
+          cbindgen --config crates/mutead-filter-ffi/cbindgen.toml --crate mutead-filter-ffi --output $tmp
+          if ($LASTEXITCODE -ne 0) { throw "cbindgen failed" }
+          $normalize = { param($p) ([IO.File]::ReadAllText($p) -replace "`r`n", "`n").TrimEnd() }
+          $generated = & $normalize $tmp
+          $committed = & $normalize "crates/mutead-filter-ffi/include/mutead_filter.h"
+          if ($generated -cne $committed) {
+            Write-Host "Generated header differs from crates/mutead-filter-ffi/include/mutead_filter.h"
+            Compare-Object ($committed -split "`n") ($generated -split "`n") | Out-String | Write-Host
+            throw "crates/mutead-filter-ffi/include/mutead_filter.h is out of date. Regenerate it with cbindgen."
+          }
+          Write-Host "FFI header is in sync."
+
+  build:
+    name: Build OBS plugin (Windows x64)
+    needs: test
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      OBS_DIR: ${{ runner.workspace }}\obs
+      OBS_SRC: ${{ runner.workspace }}\obs\src\obs-studio-33.1.0
+      OBS_BUILD: ${{ runner.workspace }}\obs\build
+      OBS_PREFIX: ${{ runner.workspace }}\obs\prefix
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache OBS SDK (deps + installed libobs)
+        id: obs-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.workspace }}\obs\src\obs-studio-33.1.0\.deps
+            ${{ runner.workspace }}\obs\prefix
+          key: obs-${{ env.OBS_VERSION }}-deps-${{ env.OBS_DEPS_VERSION }}-v1
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-build-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-build-
+
+      - name: Download OBS Studio source
+        if: steps.obs-cache.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "$env:OBS_DIR\src" | Out-Null
+          $tarball = "$env:OBS_DIR\src\obs-studio-$env:OBS_VERSION.tar.gz"
+          if (-not (Test-Path $tarball)) {
+            curl.exe -L --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors -o $tarball "https://github.com/obsproject/obs-studio/archive/refs/tags/$env:OBS_VERSION.tar.gz"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download OBS Studio source" }
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 $tarball).Hash.ToLowerInvariant()
+          if ($hash -ne $env:OBS_TARBALL_SHA256) {
+            throw "OBS Studio source SHA256 mismatch: got $hash"
+          }
+          if (-not (Test-Path "$env:OBS_SRC\CMakeLists.txt")) {
+            tar.exe -xzf $tarball -C "$env:OBS_DIR\src"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract OBS Studio source" }
+          }
+          Write-Host "OBS Studio $env:OBS_VERSION source ready at $env:OBS_SRC"
+
+      - name: Configure OBS Studio (libobs + frontend-api only)
+        if: steps.obs-cache.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake -S "$env:OBS_SRC" -B "$env:OBS_BUILD" -G "Visual Studio 17 2022" -A x64 `
+            "-DOBS_CMAKE_VERSION:STRING=3.0.0" `
+            "-DENABLE_CORE_MODULES=OFF" `
+            "-DENABLE_PLUGINS=OFF" `
+            "-DENABLE_FRONTEND=OFF" `
+            "-DENABLE_SCRIPTING=OFF" `
+            "-DENABLE_HEVC=OFF" `
+            "-DBUILD_TESTS=OFF" `
+            "-DENABLE_UNIT_TESTS=OFF" `
+            "-DENABLE_TEST_INPUT=OFF"
+          if ($LASTEXITCODE -ne 0) { throw "OBS Studio configure failed" }
+
+      - name: Build OBS Studio SDK (libobs, obs-frontend-api)
+        if: steps.obs-cache.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake --build "$env:OBS_BUILD" --config Release --target libobs obs-frontend-api --parallel
+          if ($LASTEXITCODE -ne 0) { throw "OBS Studio build failed" }
+
+      - name: Install OBS Studio SDK (Development component)
+        if: steps.obs-cache.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake --install "$env:OBS_BUILD" --config Release --component Development --prefix "$env:OBS_PREFIX"
+          if ($LASTEXITCODE -ne 0) { throw "OBS Studio SDK install failed" }
+          if (-not (Test-Path "$env:OBS_PREFIX\cmake\libobsConfig.cmake")) {
+            throw "libobsConfig.cmake missing after OBS SDK install"
+          }
+
+      - name: Configure MuteAd plugin
+        run: |
+          $ErrorActionPreference = "Stop"
+          $depsDir = "$env:OBS_SRC\.deps"
+          $prefixPath = "$env:OBS_PREFIX;$depsDir\obs-deps-$env:OBS_DEPS_VERSION-x64;$depsDir\obs-deps-qt6-$env:OBS_DEPS_VERSION-x64"
+          if (-not (Test-Path "$env:OBS_PREFIX\cmake\libobsConfig.cmake")) {
+            throw "OBS SDK prefix is incomplete: $env:OBS_PREFIX"
+          }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            "-DCMAKE_PREFIX_PATH=$prefixPath"
+          if ($LASTEXITCODE -ne 0) { throw "MuteAd configure failed" }
+
+      - name: Build MuteAd plugin
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "MuteAd build failed" }
+          $dll = "build\Release\mutead.dll"
+          if (-not (Test-Path $dll)) { throw "mutead.dll was not produced" }
+          Get-Item $dll | Format-List Name, Length, LastWriteTime
+
+      - name: Install MuteAd plugin to staging
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake --install build --config Release --prefix staging
+          if ($LASTEXITCODE -ne 0) { throw "MuteAd install failed" }
+          Get-ChildItem -Recurse staging | Select-Object FullName, Length | Format-Table -AutoSize
+
+      - name: Package MuteAd-windows-x64.zip
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pluginDir = "package\obs-studio\plugins\mutead"
+          New-Item -ItemType Directory -Force -Path "$pluginDir\bin\64bit" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$pluginDir\data\locale" | Out-Null
+
+          # OBS 33 portable layout: the plugin module is loaded from plugins\<name>\*.dll
+          # with its data directory next to it.
+          Copy-Item "staging\bin\64bit\mutead.dll" "$pluginDir\mutead.dll" -Force
+          # Also keep the classic folder layout (bin\64bit + data) expected by tooling.
+          Copy-Item "staging\bin\64bit\mutead.dll" "$pluginDir\bin\64bit\mutead.dll" -Force
+          Copy-Item "staging\data\locale\en-US.ini" "$pluginDir\data\locale\en-US.ini" -Force
+          Copy-Item "staging\data\locale\ko-KR.ini" "$pluginDir\data\locale\ko-KR.ini" -Force
+          Copy-Item "LICENSE" "$pluginDir\LICENSE" -Force
+          Copy-Item "THIRD_PARTY_NOTICES.md" "$pluginDir\THIRD_PARTY_NOTICES.md" -Force
+          Copy-Item "README.md" "$pluginDir\README.md" -Force
+
+          if (Test-Path "MuteAd-windows-x64.zip") { Remove-Item "MuteAd-windows-x64.zip" -Force }
+          Compress-Archive -Path "package\*" -DestinationPath "MuteAd-windows-x64.zip" -CompressionLevel Optimal
+          $zip = Get-Item "MuteAd-windows-x64.zip"
+          Write-Host "Created $($zip.Name) ($($zip.Length) bytes)"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $archive.Entries | ForEach-Object { Write-Host $_.FullName }
+          } finally {
+            $archive.Dispose()
+          }
+
+      - name: Upload MuteAd-windows-x64.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuteAd-windows-x64
+          path: MuteAd-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ github.ref_name }}"
+          $notes = @"
+          MuteAd $tag for OBS Studio 33.x (Windows x64).
+
+          Requires Microsoft Edge WebView2 Evergreen Runtime (already installed on Windows 11 and most Windows 10 systems).
+
+          Extract ``MuteAd-windows-x64.zip`` into your OBS Studio portable folder so that ``obs-studio\plugins\mutead\mutead.dll`` and ``obs-studio\plugins\mutead\data\locale\*.ini`` exist.
+
+          License: 0BSD. Third-party notices are included in THIRD_PARTY_NOTICES.md.
+          "@
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          [IO.File]::WriteAllText($notesPath, $notes)
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+          if ($exists) {
+            gh release upload $tag MuteAd-windows-x64.zip --clobber
+          } else {
+            gh release create $tag MuteAd-windows-x64.zip --title "MuteAd $tag" --notes-file $notesPath --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to publish release for $tag" }

@@ -1,0 +1,392 @@
+//! MuteAd filter core: pure safe-Rust ad-blocking engine built on `brave/adblock-rust`.
+//!
+//! This crate is intentionally free of any `unsafe` code and never performs network I/O.
+//! Downloads and caching are orchestrated by the FFI consumer, which hands list text to
+//! [`SharedEngine::set_list_text`]. Snapshots are immutable `Arc`s swapped atomically.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+pub mod config;
+pub mod engine;
+pub mod lists;
+pub mod scripts;
+pub mod whitelist;
+
+pub use config::{FilterConfig, ListVariant};
+pub use engine::{CoreError, EngineBundle, MatchOutcome, SharedEngine};
+pub use lists::{BuiltinList, BUILTIN_LISTS};
+
+/// Core ABI-level version string.
+pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::whitelist::{host_from_url, is_host_whitelisted, normalize_domain_entry};
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn core_types_are_send_and_sync() {
+        assert_send_sync::<SharedEngine>();
+        assert_send_sync::<EngineBundle>();
+        assert_send_sync::<FilterConfig>();
+    }
+
+    #[test]
+    fn default_config_matches_requirements() {
+        let config = FilterConfig::default();
+        assert!(config.block_ads);
+        assert_eq!(config.variant, ListVariant::Standard);
+        assert!(config.easylist);
+        assert!(config.easyprivacy);
+        assert!(!config.badware);
+        assert!(config.popup_block);
+        assert!(config.cosmetic);
+        assert!(config.custom_urls.is_empty());
+        assert!(config.custom_rules.is_empty());
+        assert!(config.whitelist.is_empty());
+    }
+
+    #[test]
+    fn builtin_catalog_uses_filterslists_ko_only() {
+        let names: Vec<&str> = BUILTIN_LISTS.iter().map(|l| l.name).collect();
+        assert!(names.iter().any(|n| *n == "filterslists-KO Standard"));
+        assert!(names.iter().any(|n| *n == "filterslists-KO Unified"));
+        assert!(names.iter().any(|n| *n == "filterslists-KO Classic"));
+        assert!(names.iter().any(|n| *n == "EasyList"));
+        assert!(names.iter().any(|n| *n == "EasyPrivacy"));
+        assert!(names.iter().any(|n| *n == "uBlock Filters / Badware"));
+        for list in BUILTIN_LISTS.iter() {
+            assert!(list.url.starts_with("https://"));
+            assert!(list.url.contains("filterslists-ko") || !list.key.starts_with("filterslists-ko"));
+        }
+        let keys = lists::selected_builtin_keys(&FilterConfig::default());
+        assert_eq!(keys, vec!["filterslists-ko-standard", "easylist", "easyprivacy"]);
+    }
+
+    #[test]
+    fn variants_are_mutually_exclusive() {
+        let mut config = FilterConfig::default();
+        config.variant = ListVariant::Unified;
+        let keys = lists::selected_builtin_keys(&config);
+        assert_eq!(keys.iter().filter(|k| k.starts_with("filterslists-ko")).count(), 1);
+        assert!(keys.contains(&"filterslists-ko-unified"));
+        config.variant = ListVariant::Classic;
+        let keys = lists::selected_builtin_keys(&config);
+        assert!(keys.contains(&"filterslists-ko-classic"));
+        assert!(!keys.contains(&"filterslists-ko-standard"));
+    }
+
+    #[test]
+    fn fallback_rules_block_well_known_ads() {
+        let engine = SharedEngine::new();
+        let blocked = engine.check_request(
+            "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+            "https://news.example.com/",
+            "script",
+            "GET",
+        );
+        assert!(blocked.blocked);
+        let allowed = engine.check_request(
+            "https://news.example.com/assets/app.js",
+            "https://news.example.com/",
+            "script",
+            "GET",
+        );
+        assert!(!allowed.blocked);
+    }
+
+    #[test]
+    fn downloaded_list_text_is_compiled_and_blocked() {
+        let engine = SharedEngine::new();
+        engine
+            .set_list_text(
+                "filterslists-ko-standard",
+                "||ads.example.test^\n||tracker.example.test^$third-party\n",
+            )
+            .unwrap();
+        let generation = engine.rebuild().unwrap();
+        assert!(generation >= 1);
+        let outcome = engine.check_request(
+            "https://ads.example.test/banner.js",
+            "https://site.example.org/",
+            "script",
+            "GET",
+        );
+        assert!(outcome.blocked);
+        let third_party = engine.check_request(
+            "https://tracker.example.test/ping",
+            "https://site.example.org/",
+            "image",
+            "GET",
+        );
+        assert!(third_party.blocked);
+        let first_party = engine.check_request(
+            "https://tracker.example.test/ping",
+            "https://tracker.example.test/",
+            "image",
+            "GET",
+        );
+        assert!(!first_party.blocked);
+    }
+
+    #[test]
+    fn only_selected_variant_is_active() {
+        let engine = SharedEngine::new();
+        engine
+            .set_list_text("filterslists-ko-standard", "||standard-ads.test^")
+            .unwrap();
+        engine
+            .set_list_text("filterslists-ko-classic", "||classic-ads.test^")
+            .unwrap();
+        let mut config = FilterConfig::default();
+        config.easylist = false;
+        config.easyprivacy = false;
+        config.variant = ListVariant::Standard;
+        engine.configure(config).unwrap();
+        assert!(engine
+            .check_request(
+                "https://standard-ads.test/a",
+                "https://site.example.org/",
+                "script",
+                "GET"
+            )
+            .blocked);
+        assert!(!engine
+            .check_request(
+                "https://classic-ads.test/a",
+                "https://site.example.org/",
+                "script",
+                "GET"
+            )
+            .blocked);
+        let stats = engine.stats_json();
+        assert!(stats.contains("\"active_lists\":[\"filterslists-ko-standard\""));
+    }
+
+    #[test]
+    fn custom_rules_are_applied() {
+        let engine = SharedEngine::new();
+        let mut config = FilterConfig::default();
+        config.custom_rules = vec![
+            " ||custom-ads.example^ ".to_string(),
+            "".to_string(),
+            "||custom-ads.example^$image".to_string(),
+        ];
+        engine.configure(config).unwrap();
+        assert!(engine
+            .check_request(
+                "https://custom-ads.example/x.js",
+                "https://site.example.org/",
+                "script",
+                "GET"
+            )
+            .blocked);
+    }
+
+    #[test]
+    fn master_switch_and_whitelist_disable_blocking() {
+        let engine = SharedEngine::new();
+        let mut config = FilterConfig::default();
+        config.whitelist = vec!["example.com".to_string(), "https://Sub.Other.test/path".to_string()];
+        engine.configure(config.clone()).unwrap();
+        // Whitelisted source site: everything allowed.
+        assert!(!engine
+            .check_request(
+                "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+                "https://www.example.com/article",
+                "script",
+                "GET"
+            )
+            .blocked);
+        // Whitelisted navigation target: document request allowed.
+        assert!(!engine
+            .check_request(
+                "https://ads.example.com/landing",
+                "https://unrelated.test/",
+                "document",
+                "GET"
+            )
+            .blocked);
+        assert!(engine.is_whitelisted("https://sub.other.test/page"));
+        // Non-whitelisted source still blocked.
+        assert!(engine
+            .check_request(
+                "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+                "https://unrelated.test/",
+                "script",
+                "GET"
+            )
+            .blocked);
+        // Master switch off.
+        config.block_ads = false;
+        engine.configure(config).unwrap();
+        assert!(!engine
+            .check_request(
+                "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+                "https://unrelated.test/",
+                "script",
+                "GET"
+            )
+            .blocked);
+    }
+
+    #[test]
+    fn whitelist_normalization_and_matching() {
+        assert_eq!(normalize_domain_entry("Example.COM"), Some("example.com".to_string()));
+        assert_eq!(normalize_domain_entry("*.example.com"), Some("example.com".to_string()));
+        assert_eq!(normalize_domain_entry(".example.com"), Some("example.com".to_string()));
+        assert_eq!(
+            normalize_domain_entry("https://user@www.example.com:8443/path?q=1"),
+            Some("www.example.com".to_string())
+        );
+        assert_eq!(normalize_domain_entry("not a domain"), None);
+        assert_eq!(normalize_domain_entry("localhost"), Some("localhost".to_string()));
+        assert_eq!(normalize_domain_entry(""), None);
+        let list = vec!["example.com".to_string()];
+        assert!(is_host_whitelisted("example.com", &list));
+        assert!(is_host_whitelisted("a.b.example.com", &list));
+        assert!(!is_host_whitelisted("badexample.com", &list));
+        assert_eq!(
+            host_from_url("https://user:pw@Example.com:443/x").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(host_from_url("about:blank"), None);
+    }
+
+    #[test]
+    fn popup_policy_blocks_unsolicited_and_ad_targets() {
+        let engine = SharedEngine::new();
+        assert!(engine.should_block_popup(
+            "https://news.example.org/",
+            "https://random-popup.test/",
+            false
+        ));
+        assert!(!engine.should_block_popup(
+            "https://news.example.org/",
+            "https://news.example.org/article",
+            true
+        ));
+        assert!(engine.should_block_popup(
+            "https://news.example.org/",
+            "https://securepubads.g.doubleclick.net/popup",
+            true
+        ));
+        let mut config = FilterConfig::default();
+        config.popup_block = false;
+        engine.configure(config).unwrap();
+        assert!(!engine.should_block_popup(
+            "https://news.example.org/",
+            "https://random-popup.test/",
+            false
+        ));
+    }
+
+    #[test]
+    fn cosmetic_css_script_is_generated_and_bounded() {
+        let engine = SharedEngine::new();
+        engine
+            .set_list_text(
+                "easylist",
+                "example.com##.ad-banner\nexample.com##.sponsored-box\n",
+            )
+            .unwrap();
+        engine.rebuild().unwrap();
+        let script = engine
+            .cosmetic_script("https://www.example.com/article")
+            .expect("cosmetic script expected");
+        assert!(script.contains(".ad-banner { display: none !important; }"));
+        assert!(script.contains(".sponsored-box { display: none !important; }"));
+        assert!(script.contains("mutead-cosmetic"));
+        // No cosmetic rules for unrelated host.
+        assert!(engine.cosmetic_script("https://other.test/").is_none());
+        // Disabled via toggle.
+        let mut config = FilterConfig::default();
+        config.cosmetic = false;
+        engine.configure(config).unwrap();
+        assert!(engine.cosmetic_script("https://www.example.com/article").is_none());
+    }
+
+    #[test]
+    fn cosmetic_script_escapes_embedded_css() {
+        let script = scripts::build_cosmetic_script("a::after { content: \"</style><script>\"; }");
+        assert!(script.contains("\\\"</style><script>\\\""));
+    }
+
+    #[test]
+    fn snapshot_replacement_is_atomic_and_monotonic() {
+        let engine = std::sync::Arc::new(SharedEngine::new());
+        let g0 = engine.generation();
+        let reader = {
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                let mut last = 0u64;
+                for _ in 0..2_000 {
+                    let snapshot = engine.snapshot();
+                    assert!(snapshot.generation() >= last);
+                    last = snapshot.generation();
+                    let _ = snapshot.config().block_ads;
+                }
+            })
+        };
+        for i in 0..20 {
+            let mut config = FilterConfig::default();
+            config.custom_rules = vec![format!("||seq{}.example^", i)];
+            let generation = engine.configure(config).unwrap();
+            assert!(generation > g0);
+        }
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn list_text_limits_are_enforced() {
+        let engine = SharedEngine::new();
+        assert_eq!(engine.set_list_text("", "x"), Err(CoreError::InvalidListKey));
+        let too_long = "a".repeat(config::MAX_LIST_TEXT_BYTES + 1);
+        assert_eq!(engine.set_list_text("easylist", &too_long), Err(CoreError::ListTooLarge));
+        assert!(engine.set_list_text("easylist", "||ok.example^").is_ok());
+        assert!(engine.has_list_text("easylist"));
+        assert_eq!(engine.clear_list_text("easylist"), Ok(true));
+        assert_eq!(engine.clear_list_text("easylist"), Ok(false));
+    }
+
+    #[test]
+    fn config_sanitization_bounds_and_filters_entries() {
+        let config = FilterConfig {
+            custom_urls: vec![
+                " https://lists.example/a.txt ".to_string(),
+                "ftp://bad.example/x".to_string(),
+                "https://lists.example/a.txt".to_string(),
+                "javascript:alert(1)".to_string(),
+            ],
+            custom_rules: vec!["||ok.example^".to_string(), "line1\nline2".to_string(), "  ".to_string()],
+            whitelist: vec!["Example.com".to_string(), "bad entry".to_string(), "https://example.com".to_string()],
+            ..FilterConfig::default()
+        }
+        .sanitized();
+        assert_eq!(config.custom_urls, vec!["https://lists.example/a.txt".to_string()]);
+        assert_eq!(config.custom_rules, vec!["||ok.example^".to_string()]);
+        assert_eq!(config.whitelist, vec!["example.com".to_string()]);
+    }
+
+    #[test]
+    fn stats_json_is_valid_json() {
+        let engine = SharedEngine::new();
+        let stats: serde_json::Value = serde_json::from_str(&engine.stats_json()).unwrap();
+        assert_eq!(stats["variant_list"], "filterslists-KO Standard");
+        assert_eq!(stats["fallback_included"], true);
+    }
+
+    #[test]
+    fn realtime_hook_is_read_only_counter() {
+        assert!(scripts::REALTIME_HOOK_JS.contains("mutead:realtime"));
+        assert!(scripts::REALTIME_HOOK_JS.contains("WebSocket"));
+        assert!(scripts::REALTIME_HOOK_JS.contains("EventSource"));
+        assert!(scripts::REALTIME_HOOK_JS.contains("postMessage"));
+        // The hook must not touch network payloads or playback.
+        assert!(!scripts::REALTIME_HOOK_JS.contains(".send("));
+        assert!(!scripts::REALTIME_HOOK_JS.contains("fetch("));
+    }
+}

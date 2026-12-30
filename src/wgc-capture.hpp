@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: 0BSD
+// Windows.Graphics.Capture (WGC) window capture -> shared D3D11 textures (3-slot ring).
+//
+// The producer (WGC FrameArrived worker thread) copies each new frame into a shared
+// B8G8R8A8 texture. The consumer (OBS graphics thread) opens that shared handle with
+// gs_texture_open_shared() and draws it. When no new frame arrives nothing is copied and
+// nothing is redrawn (dirty-frame optimisation). FPS limiting throttles the copy, not the
+// draw: OBS always draws the newest published texture.
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+#include <windows.h>
+
+namespace mutead {
+
+class WgcCapture {
+public:
+	static constexpr uint32_t kSlotCount = 3;
+
+	explicit WgcCapture(uint32_t fps_limit);
+	~WgcCapture();
+	WgcCapture(const WgcCapture &) = delete;
+	WgcCapture &operator=(const WgcCapture &) = delete;
+
+	// Starts capture of `hwnd` at `width` x `height` (client-independent window pixels).
+	bool Start(HWND hwnd, uint32_t width, uint32_t height);
+	// Teardown phase 1: stops frame delivery and releases the D3D11 device/context/slot
+	// references owned by this object. The WGC session/frame pool stay open (they pin their
+	// own device reference) until Stop().
+	void DetachAndReleaseDevice();
+	// Teardown phase 2: closes the WGC session and releases the frame pool and WinRT objects.
+	void Stop();
+	// Convenience: DetachAndReleaseDevice() followed by Stop().
+	void Shutdown();
+	// Recreates the frame pool/slots for a new size. Must be called on the WebView2 UI thread.
+	void Resize(uint32_t width, uint32_t height);
+	// Pause/resume frame copying (capture session IsEnabled). Safe from any thread.
+	void SetEnabled(bool enabled);
+	void SetFpsLimit(uint32_t fps_limit);
+	bool IsRunning() const;
+	bool IsEnabled() const;
+
+	// Consumer side (OBS graphics thread only).
+	bool AcquireLatest(uint32_t &slot, uint64_t &sequence);
+	HANDLE SlotSharedHandle(uint32_t slot) const;
+	void CommitDrawing(uint32_t slot);
+	void ReleaseDrawing(uint32_t slot);
+
+	uint32_t Width() const;
+	uint32_t Height() const;
+
+private:
+	struct Core;
+	std::shared_ptr<Core> core_;
+};
+
+} // namespace mutead

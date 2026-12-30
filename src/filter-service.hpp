@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: 0BSD
+// Process-wide filter configuration, cache and background updater.
+
+#pragma once
+
+#include "filter-ffi.hpp"
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace mutead {
+
+struct GlobalFilterSettings {
+	std::string variant = "standard"; // "standard" | "unified" | "classic"
+	bool easylist = true;
+	bool easyprivacy = true;
+	bool badware = false;
+	bool popup_block = true;
+	bool cosmetic = true;
+	std::vector<std::string> custom_urls;
+	std::vector<std::string> custom_rules;
+	std::vector<std::string> whitelist;
+	std::string last_update; // "YYYY-MM-DD HH:MM:SS" (local time) or empty
+};
+
+// Single shared instance owning the global Rust engine handle, cached filter texts and the
+// background download worker (WinHTTP). All methods are thread-safe.
+class FilterService {
+public:
+	static FilterService &Instance();
+
+	void Start();
+	void Shutdown();
+
+	FilterFfi &ffi() { return ffi_; }
+
+	GlobalFilterSettings Settings() const;
+	void ApplySettings(const GlobalFilterSettings &settings);
+	void UpdateNow();
+	std::string LastUpdateText() const;
+
+	// Runs one refresh synchronously on the calling thread. Exposed for tests/diagnostics.
+	void RefreshNow(bool force);
+
+private:
+	FilterService() = default;
+	~FilterService();
+	FilterService(const FilterService &) = delete;
+	FilterService &operator=(const FilterService &) = delete;
+
+	void LoadSettingsLocked();
+	void SaveSettingsLocked() const;
+	bool PushConfigToEngine(const GlobalFilterSettings &settings);
+	void WorkerLoop();
+	void NotifyWorker(bool force);
+	GlobalFilterSettings Sanitize(const GlobalFilterSettings &raw) const;
+
+	std::string ConfigPath() const;
+	std::wstring CachePath(const std::string &key) const;
+	bool LoadCacheIntoEngine(const std::string &key);
+	void WriteCache(const std::string &key, const std::string &text) const;
+
+	FilterFfi ffi_;
+	mutable std::mutex settings_m_;
+	GlobalFilterSettings settings_;
+	std::mutex engine_m_;
+	std::mutex wake_m_;
+	std::condition_variable wake_cv_;
+	bool wake_flag_ = false;
+	bool wake_force_ = false;
+	bool stop_flag_ = false;
+	bool started_ = false;
+	std::thread worker_;
+	std::vector<BuiltinFilterList> builtins_;
+};
+
+} // namespace mutead

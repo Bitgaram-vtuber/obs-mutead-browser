@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: 0BSD
+
+#include "wgc-capture.hpp"
+
+#include "util.hpp"
+
+#include <d3d11_1.h>
+#include <dxgi1_2.h>
+#include <inspectable.h>
+#include <wrl/client.h>
+
+// Windows SDK C++/WinRT interop headers (same ones used by OBS Studio's libobs-winrt).
+#include <Windows.Graphics.Capture.Interop.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.h>
+#include <winrt/Windows.Graphics.DirectX.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <winrt/Windows.Graphics.Capture.h>
+
+#include <atomic>
+#include <mutex>
+
+namespace mutead {
+namespace {
+
+namespace wgc = winrt::Windows::Graphics::Capture;
+namespace wdx = winrt::Windows::Graphics::DirectX;
+namespace wd3d = winrt::Windows::Graphics::DirectX::Direct3D11;
+
+constexpr DXGI_FORMAT kFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+
+winrt::com_ptr<ID3D11Texture2D> TextureFromSurface(const wd3d::IDirect3DSurface &surface)
+{
+	winrt::com_ptr<ID3D11Texture2D> texture;
+	if (!surface)
+		return texture;
+	try {
+		auto access = surface.as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+		if (!access)
+			return texture;
+		winrt::check_hresult(access->GetInterface(winrt::guid_of<ID3D11Texture2D>(), texture.put_void()));
+	} catch (...) {
+		texture = nullptr;
+	}
+	return texture;
+}
+
+wd3d::IDirect3DDevice CreateWinRtDevice(ID3D11Device *device)
+{
+	winrt::com_ptr<IDXGIDevice> dxgi;
+	winrt::check_hresult(device->QueryInterface(IID_PPV_ARGS(dxgi.put())));
+	winrt::com_ptr<IInspectable> inspectable;
+	winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), inspectable.put()));
+	return inspectable.as<wd3d::IDirect3DDevice>();
+}
+
+wgc::GraphicsCaptureItem CreateItemForWindow(HWND hwnd)
+{
+	auto activation_factory = winrt::get_activation_factory<wgc::GraphicsCaptureItem>();
+	auto interop = activation_factory.as<IGraphicsCaptureItemInterop>();
+	wgc::GraphicsCaptureItem item{nullptr};
+	winrt::check_hresult(interop->CreateForWindow(
+		hwnd, winrt::guid_of<ABI::Windows::Graphics::Capture::IGraphicsCaptureItem>(),
+		reinterpret_cast<void **>(winrt::put_abi(item))));
+	return item;
+}
+
+} // namespace
+
+struct WgcCapture::Core {
+	std::mutex mutex;
+
+	std::atomic<bool> enabled{true};
+	std::atomic<bool> running{false};
+	std::atomic<uint32_t> fps_limit{30};
+	std::atomic<uint32_t> width{0};
+	std::atomic<uint32_t> height{0};
+
+	// Lock-free hand-off between the WGC worker and the OBS graphics thread.
+	std::atomic<int> latest_slot{-1};
+	std::atomic<int> drawing_slot{-1};
+	std::atomic<uint64_t> sequence{0};
+	std::atomic<uint64_t> observed_sequence{0};
+	std::atomic<HANDLE> shared_handles[kSlotCount]{};
+
+	// Guarded by `mutex`.
+	bool stopped = true;
+	int last_written = -1;
+	uint64_t last_copy_tick = 0;
+	Microsoft::WRL::ComPtr<ID3D11Device> device;
+	Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+	Microsoft::WRL::ComPtr<ID3D10Multithread> multithread;
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> slots[kSlotCount];
+	wd3d::IDirect3DDevice winrt_device{nullptr};
+	wgc::GraphicsCaptureItem item{nullptr};
+	wgc::Direct3D11CaptureFramePool pool{nullptr};
+	wgc::GraphicsCaptureSession session{nullptr};
+	winrt::event_token frame_token{};
+	bool frame_handler_attached = false;
+
+	void ConfigureSession(const wgc::GraphicsCaptureSession &target);
+	void ReleaseLocked();
+	void DetachAndReleaseDevice();
+	void OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sender);
+	bool Start(const std::shared_ptr<Core> &self, HWND hwnd, uint32_t w, uint32_t h);
+	bool Resize(const std::shared_ptr<Core> &self, uint32_t w, uint32_t h);
+	void Stop();
+	void SetEnabled(bool enable);
+};
+
+void WgcCapture::Core::ConfigureSession(const wgc::GraphicsCaptureSession &target)
+{
+	// No cursor, no yellow border (border API requires Windows 11 21H2+).
+	try {
+		target.IsCursorCaptureEnabled(false);
+	} catch (...) {
+	}
+	try {
+		target.IsBorderRequired(false);
+	} catch (...) {
+	}
+}
+
+void WgcCapture::Core::ReleaseLocked()
+{
+	// Full teardown (idempotent): phase 1 first (in case it was not called yet), then
+	// close the WGC session/frame pool and drop the remaining WinRT references.
+	if (!stopped || frame_handler_attached || session || pool || context || device)
+		DetachAndReleaseDevice();
+	if (session) {
+		try {
+			session.Close();
+		} catch (...) {
+		}
+	}
+	session = nullptr;
+	pool = nullptr;
+	item = nullptr;
+	winrt_device = nullptr;
+	latest_slot.store(-1, std::memory_order_release);
+	drawing_slot.store(-1, std::memory_order_release);
+	width.store(0, std::memory_order_release);
+	height.store(0, std::memory_order_release);
+	last_written = -1;
+	last_copy_tick = 0;
+}
+
+void WgcCapture::Core::DetachAndReleaseDevice()
+{
+	// Phase 1 (COM / D3D11 device): stop event delivery so no worker can touch the D3D11
+	// context any more, pause the WGC session, then release our D3D11 references. The frame
+	// pool keeps its own reference to the device until the session is closed in Stop().
+	stopped = true;
+	running.store(false, std::memory_order_release);
+	if (frame_handler_attached) {
+		try {
+			pool.FrameArrived(frame_token);
+		} catch (...) {
+		}
+		frame_handler_attached = false;
+	}
+	if (session) {
+		try {
+			session.IsEnabled(false);
+		} catch (...) {
+		}
+	}
+	for (auto &slot : slots)
+		slot.Reset();
+	for (auto &handle : shared_handles)
+		handle.store(nullptr, std::memory_order_release);
+	context.Reset();
+	multithread.Reset();
+	device.Reset();
+	latest_slot.store(-1, std::memory_order_release);
+	drawing_slot.store(-1, std::memory_order_release);
+	last_written = -1;
+	last_copy_tick = 0;
+}
+
+void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sender)
+{
+	// Executed on a WGC free-threaded worker thread. The delegate holds a shared_ptr to
+	// this Core, so the state stays alive even if a stray invocation races with Stop().
+	wgc::Direct3D11CaptureFrame frame{nullptr};
+	wd3d::IDirect3DSurface surface{nullptr};
+	uint32_t frame_w = 0;
+	uint32_t frame_h = 0;
+	try {
+		frame = sender.TryGetNextFrame();
+		if (!frame)
+			return;
+		const auto size = frame.ContentSize();
+		if (size.Width <= 0 || size.Height <= 0)
+			return;
+		frame_w = static_cast<uint32_t>(size.Width);
+		frame_h = static_cast<uint32_t>(size.Height);
+		surface = frame.Surface();
+	} catch (...) {
+		return;
+	}
+	if (!surface)
+		return;
+
+	std::lock_guard<std::mutex> lock(mutex);
+	if (stopped || !context || !enabled.load(std::memory_order_relaxed))
+		return;
+	if (frame_w != width.load(std::memory_order_relaxed) || frame_h != height.load(std::memory_order_relaxed))
+		return;
+
+	// FPS limit: skip the GPU copy entirely (dirty-frame friendly).
+	const uint64_t now = GetTickCount64();
+	const uint32_t fps = fps_limit.load(std::memory_order_relaxed);
+	if (fps > 0 && last_copy_tick != 0) {
+		const uint64_t min_interval = (1000u + fps - 1u) / fps;
+		if (now - last_copy_tick < min_interval)
+			return;
+	}
+
+	winrt::com_ptr<ID3D11Texture2D> source;
+	try {
+		source = TextureFromSurface(surface);
+	} catch (...) {
+		return;
+	}
+	if (!source)
+		return;
+
+	// Pick a slot that is neither the most recently published one nor the one OBS is drawing.
+	const int latest = latest_slot.load(std::memory_order_acquire);
+	const int drawing = drawing_slot.load(std::memory_order_acquire);
+	int chosen = -1;
+	for (uint32_t i = 1; i <= kSlotCount; ++i) {
+		const int candidate =
+			(last_written + static_cast<int>(i) + static_cast<int>(kSlotCount)) % static_cast<int>(kSlotCount);
+		if (candidate != latest && candidate != drawing) {
+			chosen = candidate;
+			break;
+		}
+	}
+	if (chosen < 0 || !slots[chosen])
+		return;
+
+	context->CopyResource(slots[chosen].Get(), source.get());
+	context->Flush();
+	last_written = chosen;
+	last_copy_tick = now;
+	latest_slot.store(chosen, std::memory_order_release);
+	sequence.fetch_add(1, std::memory_order_release);
+}
+
+bool WgcCapture::Core::Start(const std::shared_ptr<Core> &self, HWND hwnd, uint32_t w, uint32_t h)
+{
+	if (!hwnd || w == 0 || h == 0)
+		return false;
+	try {
+		try {
+			// No-op when the calling thread already initialized COM with another model.
+			winrt::init_apartment(winrt::apartment_type::multi_threaded);
+		} catch (...) {
+		}
+
+		std::lock_guard<std::mutex> lock(mutex);
+		if (!stopped)
+			return true;
+
+		sequence.store(0, std::memory_order_release);
+		observed_sequence.store(0, std::memory_order_release);
+		latest_slot.store(-1, std::memory_order_release);
+		drawing_slot.store(-1, std::memory_order_release);
+		last_written = -1;
+		last_copy_tick = 0;
+
+		const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
+						    D3D_FEATURE_LEVEL_10_0};
+		D3D_FEATURE_LEVEL obtained = D3D_FEATURE_LEVEL_11_0;
+		const HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+						     levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, device.GetAddressOf(),
+						     &obtained, context.GetAddressOf());
+		if (FAILED(hr) || !device || !context) {
+			Log(LOG_ERROR, "WGC: D3D11 장치 생성 실패 (%s)", HrString(hr).c_str());
+			return false;
+		}
+		if (FAILED(device.As(&multithread)) || FAILED(multithread->SetMultithreadProtected(TRUE)))
+			return false;
+
+		for (uint32_t i = 0; i < kSlotCount; ++i) {
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = w;
+			desc.Height = h;
+			desc.MipLevels = 1;
+			desc.ArraySize = 1;
+			desc.Format = kFormat;
+			desc.SampleDesc.Count = 1;
+			desc.Usage = D3D11_USAGE_DEFAULT;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+			if (FAILED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf())))
+				return false;
+			Microsoft::WRL::ComPtr<IDXGIResource> resource;
+			if (FAILED(texture.As(&resource)))
+				return false;
+			HANDLE shared = nullptr;
+			if (FAILED(resource->GetSharedHandle(&shared)) || !shared)
+				return false;
+			slots[i] = texture;
+			shared_handles[i].store(shared, std::memory_order_release);
+		}
+
+		winrt_device = CreateWinRtDevice(device.Get());
+		item = CreateItemForWindow(hwnd);
+		if (!item)
+			return false;
+		width.store(w, std::memory_order_release);
+		height.store(h, std::memory_order_release);
+
+		pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
+			winrt_device, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
+			winrt::Windows::Graphics::SizeInt32{static_cast<int32_t>(w), static_cast<int32_t>(h)});
+		frame_token = pool.FrameArrived([self](const wgc::Direct3D11CaptureFramePool &sender,
+						       const winrt::Windows::Foundation::IInspectable &) {
+			if (self)
+				self->OnFrameArrived(sender);
+		});
+		frame_handler_attached = true;
+		session = pool.CreateCaptureSession(item);
+		ConfigureSession(session);
+		session.StartCapture();
+		last_copy_tick = 0;
+		stopped = false;
+		running.store(true, std::memory_order_release);
+		return true;
+	} catch (const winrt::hresult_error &e) {
+		Log(LOG_ERROR, "WGC 시작 실패: hr=%s (%s)", HrString(e.code().value).c_str(),
+		    WideToUtf8(e.message().c_str()).c_str());
+	} catch (...) {
+		Log(LOG_ERROR, "WGC 시작 실패: 알 수 없는 예외");
+	}
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		if (stopped)
+			ReleaseLocked();
+	}
+	return false;
+}
+
+bool WgcCapture::Core::Resize(const std::shared_ptr<Core> &self, uint32_t w, uint32_t h)
+{
+	if (w == 0 || h == 0)
+		return false;
+	try {
+		std::lock_guard<std::mutex> lock(mutex);
+		if (stopped || !pool || !device || !item)
+			return false;
+		if (w == width.load(std::memory_order_relaxed) && h == height.load(std::memory_order_relaxed))
+			return true;
+
+		// Build the replacement first so a failure keeps the previous capture alive.
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> new_slots[kSlotCount];
+		HANDLE new_handles[kSlotCount] = {};
+		for (uint32_t i = 0; i < kSlotCount; ++i) {
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = w;
+			desc.Height = h;
+			desc.MipLevels = 1;
+			desc.ArraySize = 1;
+			desc.Format = kFormat;
+			desc.SampleDesc.Count = 1;
+			desc.Usage = D3D11_USAGE_DEFAULT;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+			if (FAILED(device->CreateTexture2D(&desc, nullptr, new_slots[i].GetAddressOf())))
+				return false;
+			Microsoft::WRL::ComPtr<IDXGIResource> resource;
+			if (FAILED(new_slots[i].As(&resource)))
+				return false;
+			if (FAILED(resource->GetSharedHandle(&new_handles[i])) || !new_handles[i])
+				return false;
+		}
+
+		auto new_pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
+			winrt_device, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
+			winrt::Windows::Graphics::SizeInt32{static_cast<int32_t>(w), static_cast<int32_t>(h)});
+		const winrt::event_token new_token = new_pool.FrameArrived(
+			[self](const wgc::Direct3D11CaptureFramePool &sender,
+			       const winrt::Windows::Foundation::IInspectable &) {
+				if (self)
+					self->OnFrameArrived(sender);
+			});
+		auto new_session = new_pool.CreateCaptureSession(item);
+		ConfigureSession(new_session);
+		new_session.StartCapture();
+
+		if (frame_handler_attached) {
+			try {
+				pool.FrameArrived(frame_token);
+			} catch (...) {
+			}
+		}
+		if (session) {
+			try {
+				session.Close();
+			} catch (...) {
+			}
+		}
+		pool = new_pool;
+		frame_token = new_token;
+		frame_handler_attached = true;
+		session = new_session;
+		for (uint32_t i = 0; i < kSlotCount; ++i) {
+			slots[i] = new_slots[i];
+			shared_handles[i].store(new_handles[i], std::memory_order_release);
+		}
+		width.store(w, std::memory_order_release);
+		height.store(h, std::memory_order_release);
+		latest_slot.store(-1, std::memory_order_release);
+		drawing_slot.store(-1, std::memory_order_release);
+		last_written = -1;
+		last_copy_tick = 0;
+		// Wake the consumer so it notices that the old textures are gone.
+		sequence.fetch_add(1, std::memory_order_release);
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+void WgcCapture::Core::Stop()
+{
+	std::lock_guard<std::mutex> lock(mutex);
+	ReleaseLocked();
+}
+
+void WgcCapture::Core::SetEnabled(bool enable)
+{
+	enabled.store(enable, std::memory_order_relaxed);
+	try {
+		std::lock_guard<std::mutex> lock(mutex);
+		if (stopped || !session)
+			return;
+		session.IsEnabled(enable);
+	} catch (...) {
+	}
+}
+
+WgcCapture::WgcCapture(uint32_t fps_limit) : core_(std::make_shared<Core>())
+{
+	core_->fps_limit.store(fps_limit == 0 ? 60 : fps_limit, std::memory_order_relaxed);
+}
+
+WgcCapture::~WgcCapture()
+{
+	if (core_) {
+		core_->Stop();
+		core_.reset();
+	}
+}
+
+bool WgcCapture::Start(HWND hwnd, uint32_t width, uint32_t height)
+{
+	return core_ && core_->Start(core_, hwnd, width, height);
+}
+
+void WgcCapture::DetachAndReleaseDevice()
+{
+	if (!core_)
+		return;
+	std::lock_guard<std::mutex> lock(core_->mutex);
+	core_->DetachAndReleaseDevice();
+}
+
+void WgcCapture::Stop()
+{
+	if (core_)
+		core_->Stop();
+}
+
+void WgcCapture::Shutdown()
+{
+	DetachAndReleaseDevice();
+	Stop();
+}
+
+void WgcCapture::Resize(uint32_t width, uint32_t height)
+{
+	if (core_)
+		core_->Resize(core_, width, height);
+}
+
+void WgcCapture::SetEnabled(bool enabled)
+{
+	if (core_)
+		core_->SetEnabled(enabled);
+}
+
+void WgcCapture::SetFpsLimit(uint32_t fps_limit)
+{
+	if (core_)
+		core_->fps_limit.store(fps_limit == 0 ? 60 : fps_limit, std::memory_order_relaxed);
+}
+
+bool WgcCapture::IsRunning() const
+{
+	return core_ && core_->running.load(std::memory_order_acquire);
+}
+
+bool WgcCapture::IsEnabled() const
+{
+	return core_ && core_->enabled.load(std::memory_order_relaxed);
+}
+
+bool WgcCapture::AcquireLatest(uint32_t &slot, uint64_t &sequence)
+{
+	if (!core_)
+		return false;
+	const uint64_t seq = core_->sequence.load(std::memory_order_acquire);
+	if (seq == core_->observed_sequence.load(std::memory_order_relaxed))
+		return false;
+	core_->observed_sequence.store(seq, std::memory_order_relaxed);
+	const int latest = core_->latest_slot.load(std::memory_order_acquire);
+	if (latest < 0 || latest >= static_cast<int>(kSlotCount))
+		return false;
+	slot = static_cast<uint32_t>(latest);
+	sequence = seq;
+	return true;
+}
+
+HANDLE WgcCapture::SlotSharedHandle(uint32_t slot) const
+{
+	if (!core_ || slot >= kSlotCount)
+		return nullptr;
+	return core_->shared_handles[slot].load(std::memory_order_acquire);
+}
+
+void WgcCapture::CommitDrawing(uint32_t slot)
+{
+	if (core_ && slot < kSlotCount)
+		core_->drawing_slot.store(static_cast<int>(slot), std::memory_order_release);
+}
+
+void WgcCapture::ReleaseDrawing(uint32_t slot)
+{
+	if (!core_ || slot >= kSlotCount)
+		return;
+	int expected = static_cast<int>(slot);
+	core_->drawing_slot.compare_exchange_strong(expected, -1, std::memory_order_release,
+						    std::memory_order_relaxed);
+}
+
+uint32_t WgcCapture::Width() const
+{
+	return core_ ? core_->width.load(std::memory_order_acquire) : 0;
+}
+
+uint32_t WgcCapture::Height() const
+{
+	return core_ ? core_->height.load(std::memory_order_acquire) : 0;
+}
+
+} // namespace mutead

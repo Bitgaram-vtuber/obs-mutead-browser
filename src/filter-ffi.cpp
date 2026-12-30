@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: 0BSD
+
+#include "filter-ffi.hpp"
+
+#include "util.hpp"
+
+#include "mutead_filter.h"
+
+namespace mutead {
+
+namespace {
+
+std::string TakeOwnedString(char *ptr)
+{
+	if (!ptr)
+		return {};
+	std::string value(ptr);
+	mutead_string_free(ptr);
+	return value;
+}
+
+std::string TakeStatus(MuteAdStatus &status, bool *ok)
+{
+	std::string message;
+	if (status.message) {
+		message = status.message;
+	}
+	if (ok)
+		*ok = (status.code == 0);
+	mutead_status_free(&status);
+	return message;
+}
+
+} // namespace
+
+FilterFfi::FilterFfi()
+{
+	engine_ = mutead_engine_create();
+}
+
+FilterFfi::~FilterFfi()
+{
+	if (engine_) {
+		mutead_engine_destroy(engine_);
+		engine_ = nullptr;
+	}
+}
+
+bool FilterFfi::Configure(const std::string &config_json, std::string *message)
+{
+	if (!engine_)
+		return false;
+	MuteAdStatus status = mutead_engine_configure(engine_, config_json.c_str());
+	bool ok = false;
+	std::string msg = TakeStatus(status, &ok);
+	if (message)
+		*message = msg;
+	return ok;
+}
+
+bool FilterFfi::SetListText(const std::string &key, const std::string &text, std::string *message)
+{
+	if (!engine_)
+		return false;
+	MuteAdStatus status = mutead_engine_set_list_text(engine_, key.c_str(), text.c_str());
+	bool ok = false;
+	std::string msg = TakeStatus(status, &ok);
+	if (message)
+		*message = msg;
+	return ok;
+}
+
+bool FilterFfi::ClearListText(const std::string &key, std::string *message)
+{
+	if (!engine_)
+		return false;
+	MuteAdStatus status = mutead_engine_clear_list_text(engine_, key.c_str());
+	bool ok = false;
+	std::string msg = TakeStatus(status, &ok);
+	if (message)
+		*message = msg;
+	return ok;
+}
+
+bool FilterFfi::Rebuild(std::string *message)
+{
+	if (!engine_)
+		return false;
+	MuteAdStatus status = mutead_engine_rebuild(engine_);
+	bool ok = false;
+	std::string msg = TakeStatus(status, &ok);
+	if (message)
+		*message = msg;
+	return ok;
+}
+
+bool FilterFfi::CheckRequest(const std::string &url, const std::string &source_url, const char *resource_type,
+			     const char *method) const
+{
+	if (!engine_)
+		return false;
+	const char *type = resource_type ? resource_type : "other";
+	const char *verb = (method && *method) ? method : "GET";
+	MuteAdMatch match =
+		mutead_engine_check_request(engine_, url.c_str(), source_url.c_str(), type, verb);
+	return match.blocked != 0;
+}
+
+bool FilterFfi::ShouldBlockPopup(const std::string &opener_url, const std::string &target_url,
+				 bool user_initiated) const
+{
+	if (!engine_)
+		return false;
+	return mutead_engine_should_block_popup(engine_, opener_url.c_str(), target_url.c_str(),
+						user_initiated ? 1 : 0) != 0;
+}
+
+std::string FilterFfi::CosmeticScript(const std::string &url) const
+{
+	if (!engine_)
+		return {};
+	return TakeOwnedString(mutead_engine_cosmetic_script(engine_, url.c_str()));
+}
+
+std::string FilterFfi::StatsJson() const
+{
+	if (!engine_)
+		return "{}";
+	return TakeOwnedString(mutead_engine_stats_json(engine_));
+}
+
+uint64_t FilterFfi::Generation() const
+{
+	if (!engine_)
+		return 0;
+	return mutead_engine_generation(engine_);
+}
+
+uint32_t AbiVersion()
+{
+	return mutead_abi_version();
+}
+
+std::string RealtimeHookScript()
+{
+	return TakeOwnedString(mutead_realtime_hook_script());
+}
+
+std::vector<BuiltinFilterList> LoadBuiltinLists()
+{
+	std::vector<BuiltinFilterList> result;
+	std::string json = TakeOwnedString(mutead_builtin_lists_json());
+	// The FFI emits a flat JSON array of small objects. Split them on "},{"
+	size_t pos = 0;
+	while (pos < json.size()) {
+		size_t open = json.find('{', pos);
+		if (open == std::string::npos)
+			break;
+		size_t close = json.find('}', open);
+		if (close == std::string::npos)
+			break;
+		std::string object = json.substr(open, close - open + 1);
+		BuiltinFilterList item;
+		ExtractJsonStringField(object, "key", item.key);
+		ExtractJsonStringField(object, "name", item.name);
+		ExtractJsonStringField(object, "url", item.url);
+		ExtractJsonStringField(object, "variant", item.variant);
+		if (!item.key.empty() && !item.url.empty())
+			result.push_back(std::move(item));
+		pos = close + 1;
+	}
+	return result;
+}
+
+} // namespace mutead

@@ -1,0 +1,18 @@
+[package]
+name = "mutead-filter-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Thin C ABI layer for the MuteAd filter core; all low-level code is isolated here"
+publish = false
+
+[lib]
+name = "mutead_filter_ffi"
+crate-type = ["staticlib"]
+
+[dependencies]
+mutead-filter-core = { path = "../mutead-filter-core" }
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,35 @@
+# MuteAd Progress Checkpoint
+
+- Status: IN_PROGRESS (M1–M5 implemented locally, CI build verification pending)
+- Repository: `Bitgaram-vtuber/obs-mutead-browser` (private)
+- Last updated: 2026-12-30
+
+## Milestones
+
+- [x] M1 — Rust workspace: `mutead-filter-core` (safe Rust, 0 `unsafe`) + `mutead-filter-ffi`
+      (`extern "C"`, `catch_unwind`, opaque engine, `repr(C)` status, cbindgen header).
+      20 unit tests pass locally (`cargo test --workspace`).
+- [x] M2 — OBS plugin skeleton: `plugin-main.cpp` (single `OBS_DECLARE_MODULE()`, static
+      `obs_source_info`, id `mutead_browser_source`, ko-KR/en-US locale), source properties.
+- [x] M3 — WebView2 runtime: process-wide STA UI thread, single-flight environment,
+      CompositionController + DirectComposition, transparent background, secure
+      WebMessage-based channel, `WebResourceRequested` network blocking, popup blocking,
+      `ProcessFailed` bounded recovery, smart auto-suspend with read-only realtime counter hook.
+- [x] M4 — Rendering/capture/audio: WGC + D3D11 shared-texture pipeline with dirty-frame skip,
+      WASAPI process-loopback audio, safe teardown order. Security/leak audit performed on
+      source (no stubs/TODOs).
+- [x] M5 — Filter service: 6 built-in runtime-downloaded lists, cache, WinHTTP updater,
+      custom URLs/rules, whitelist, offline fallback, round-robin settings persistence.
+- [x] M6 (local part) — `CMakeLists.txt` (WebView2 NuGet fetch with SHA256, Cargo custom
+      command, OBS SDK `find_package(libobs)`), docs (README ko/en, LICENSE 0BSD,
+      THIRD_PARTY_NOTICES, ARCHITECTURE, TEST_PLAN), `.github/workflows/build-windows.yml`.
+- [ ] M6 (CI) — Push to GitHub, get GitHub Actions Windows build green, verify Rust tests +
+      `MuteAd-windows-x64.zip` artifact.
+- [ ] Real-machine verification on `DESKTOP-4LJB0EC` (Intel Iris Xe) per `TEST_PLAN.md` —
+      deferred: machine currently offline and lacks CMake/Ninja.
+
+## Next
+
+1. Commit and push all files to `main`.
+2. Watch the `Build Windows` workflow; on failure read logs, fix, commit, push, re-run.
+3. On green build: record build run URL below and set Status to DONE.

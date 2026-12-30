@@ -1,0 +1,597 @@
+// SPDX-License-Identifier: 0BSD
+
+#include "filter-service.hpp"
+
+#include "util.hpp"
+
+#include <obs-data.h>
+
+#include <algorithm>
+#include <chrono>
+#include <set>
+
+#include <winhttp.h>
+
+namespace mutead {
+
+namespace {
+
+constexpr size_t kMaxListBytes = 16 * 1024 * 1024;
+constexpr size_t kMaxCustomUrls = 32;
+constexpr size_t kMaxCustomRules = 5000;
+constexpr size_t kMaxWhitelist = 500;
+constexpr auto kRefreshInterval = std::chrono::hours(6);
+constexpr int64_t kStaleAfterSeconds = 6 * 3600;
+
+struct WinHttpHandle {
+	HINTERNET handle = nullptr;
+	WinHttpHandle() = default;
+	explicit WinHttpHandle(HINTERNET h) : handle(h) {}
+	WinHttpHandle(const WinHttpHandle &) = delete;
+	WinHttpHandle &operator=(const WinHttpHandle &) = delete;
+	~WinHttpHandle()
+	{
+		if (handle)
+			WinHttpCloseHandle(handle);
+	}
+	explicit operator bool() const { return handle != nullptr; }
+};
+
+// Returns the age of the cache file in seconds, or -1 when it does not exist.
+int64_t CacheAgeSeconds(const std::wstring &path)
+{
+	WIN32_FILE_ATTRIBUTE_DATA data{};
+	if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
+		return -1;
+	if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+		return -1;
+	FILETIME now{};
+	GetSystemTimeAsFileTime(&now);
+	ULARGE_INTEGER now_value{};
+	now_value.LowPart = now.dwLowDateTime;
+	now_value.HighPart = now.dwHighDateTime;
+	ULARGE_INTEGER file_value{};
+	file_value.LowPart = data.ftLastWriteTime.dwLowDateTime;
+	file_value.HighPart = data.ftLastWriteTime.dwHighDateTime;
+	if (now_value.QuadPart <= file_value.QuadPart)
+		return 0;
+	const uint64_t diff_100ns = now_value.QuadPart - file_value.QuadPart;
+	return static_cast<int64_t>(diff_100ns / 10000000ull);
+}
+
+// Downloads `url` over HTTP(S) with strict timeouts and a hard size cap.
+bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error)
+{
+	out.clear();
+	URL_COMPONENTS uc{};
+	uc.dwStructSize = sizeof(uc);
+	wchar_t host[256] = {};
+	wchar_t path[8192] = {};
+	wchar_t extra[2048] = {};
+	uc.lpszHostName = host;
+	uc.dwHostNameLength = ARRAYSIZE(host);
+	uc.lpszUrlPath = path;
+	uc.dwUrlPathLength = ARRAYSIZE(path);
+	uc.lpszExtraInfo = extra;
+	uc.dwExtraInfoLength = ARRAYSIZE(extra);
+	if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) {
+		error = L"URL을 해석할 수 없습니다";
+		return false;
+	}
+	if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
+		error = L"지원하지 않는 URL 스킴입니다";
+		return false;
+	}
+
+	WinHttpHandle session(WinHttpOpen(L"MuteAd/0.1 (OBS Studio browser source)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+					  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+	if (!session.handle) {
+		session.handle = WinHttpOpen(L"MuteAd/0.1 (OBS Studio browser source)",
+					     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+					     WINHTTP_NO_PROXY_BYPASS, 0);
+	}
+	if (!session)
+		return false;
+	WinHttpSetTimeouts(session.handle, 8000, 8000, 12000, 12000);
+
+	WinHttpHandle connect(WinHttpConnect(session.handle, host, uc.nPort, 0));
+	if (!connect) {
+		error = L"서버에 연결할 수 없습니다";
+		return false;
+	}
+
+	std::wstring target(path, uc.dwUrlPathLength);
+	if (target.empty())
+		target = L"/";
+	if (uc.dwExtraInfoLength > 0)
+		target.append(extra, uc.dwExtraInfoLength);
+
+	DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+	WinHttpHandle request(WinHttpOpenRequest(connect.handle, L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER,
+						 WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+	if (!request) {
+		error = L"요청을 만들 수 없습니다";
+		return false;
+	}
+	const wchar_t *headers = L"Accept: text/plain, */*\r\nCache-Control: no-cache\r\n";
+	WinHttpAddRequestHeaders(request.handle, headers, static_cast<DWORD>(-1),
+				 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+
+	if (!WinHttpSendRequest(request.handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+	    !WinHttpReceiveResponse(request.handle, nullptr)) {
+		error = L"네트워크 요청에 실패했습니다 (오프라인 상태일 수 있습니다)";
+		return false;
+	}
+
+	DWORD status = 0;
+	DWORD status_size = sizeof(status);
+	if (!WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+				 WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX) ||
+	    status != 200) {
+		error = L"HTTP 상태 코드 " + std::to_wstring(status);
+		return false;
+	}
+
+	char buffer[16384];
+	for (;;) {
+		DWORD available = 0;
+		if (!WinHttpQueryDataAvailable(request.handle, &available))
+			break;
+		if (available == 0)
+			break;
+		DWORD want = std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer)));
+		DWORD read = 0;
+		if (!WinHttpReadData(request.handle, buffer, want, &read) || read == 0)
+			break;
+		if (out.size() + read > kMaxListBytes) {
+			error = L"필터 목록이 최대 크기(16 MiB)를 초과했습니다";
+			out.clear();
+			return false;
+		}
+		out.append(buffer, read);
+	}
+	if (out.empty()) {
+		error = L"빈 응답을 받았습니다";
+		return false;
+	}
+	return true;
+}
+
+const char *KeyForVariant(const std::string &variant)
+{
+	if (variant == "unified")
+		return "filterslists-ko-unified";
+	if (variant == "classic")
+		return "filterslists-ko-classic";
+	return "filterslists-ko-standard";
+}
+
+bool IsBuiltinSelected(const BuiltinFilterList &list, const GlobalFilterSettings &settings)
+{
+	if (!list.variant.empty())
+		return list.variant == settings.variant;
+	if (list.key == "easylist")
+		return settings.easylist;
+	if (list.key == "easyprivacy")
+		return settings.easyprivacy;
+	if (list.key == "ublock-badware")
+		return settings.badware;
+	return false;
+}
+
+bool IsValidHttpUrl(const std::string &url)
+{
+	if (url.empty() || url.size() > 2048)
+		return false;
+	std::string lower = url;
+	std::transform(lower.begin(), lower.end(), lower.begin(),
+		       [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
+	return lower.rfind("https://", 0) == 0 || lower.rfind("http://", 0) == 0;
+}
+
+} // namespace
+
+FilterService &FilterService::Instance()
+{
+	static FilterService instance;
+	return instance;
+}
+
+FilterService::~FilterService()
+{
+	if (worker_.joinable()) {
+		{
+			std::lock_guard<std::mutex> lock(wake_m_);
+			stop_flag_ = true;
+		}
+		wake_cv_.notify_all();
+		worker_.join();
+	}
+}
+
+std::string FilterService::ConfigPath() const
+{
+	char *path = obs_module_config_path("filter-settings.json");
+	if (!path)
+		return {};
+	std::string result(path);
+	bfree(path);
+	return result;
+}
+
+std::wstring FilterService::CachePath(const std::string &key) const
+{
+	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	return dir + L"\\" + Utf8ToWide(Fnv1aHex(key)) + L".txt";
+}
+
+void FilterService::LoadSettingsLocked()
+{
+	settings_ = GlobalFilterSettings{};
+	const std::string path = ConfigPath();
+	if (path.empty())
+		return;
+	obs_data_t *data = obs_data_create_from_json_file_safe(path.c_str(), "bak");
+	if (!data)
+		return;
+
+	obs_data_set_default_string(data, "variant", "standard");
+	obs_data_set_default_bool(data, "easylist", true);
+	obs_data_set_default_bool(data, "easyprivacy", true);
+	obs_data_set_default_bool(data, "badware", false);
+	obs_data_set_default_bool(data, "popup_block", true);
+	obs_data_set_default_bool(data, "cosmetic", true);
+	obs_data_set_default_string(data, "last_update", "");
+	obs_data_set_default_string(data, "custom_urls", "");
+	obs_data_set_default_string(data, "custom_rules", "");
+	obs_data_set_default_string(data, "whitelist", "");
+
+	GlobalFilterSettings raw;
+	raw.variant = obs_data_get_string(data, "variant");
+	raw.easylist = obs_data_get_bool(data, "easylist");
+	raw.easyprivacy = obs_data_get_bool(data, "easyprivacy");
+	raw.badware = obs_data_get_bool(data, "badware");
+	raw.popup_block = obs_data_get_bool(data, "popup_block");
+	raw.cosmetic = obs_data_get_bool(data, "cosmetic");
+	raw.last_update = obs_data_get_string(data, "last_update");
+	raw.custom_urls = SplitLines(obs_data_get_string(data, "custom_urls"));
+	raw.custom_rules = SplitLines(obs_data_get_string(data, "custom_rules"));
+	raw.whitelist = SplitLines(obs_data_get_string(data, "whitelist"));
+	obs_data_release(data);
+	settings_ = Sanitize(raw);
+}
+
+void FilterService::SaveSettingsLocked() const
+{
+	const std::string path = ConfigPath();
+	if (path.empty())
+		return;
+	obs_data_t *data = obs_data_create();
+	obs_data_set_string(data, "variant", settings_.variant.c_str());
+	obs_data_set_bool(data, "easylist", settings_.easylist);
+	obs_data_set_bool(data, "easyprivacy", settings_.easyprivacy);
+	obs_data_set_bool(data, "badware", settings_.badware);
+	obs_data_set_bool(data, "popup_block", settings_.popup_block);
+	obs_data_set_bool(data, "cosmetic", settings_.cosmetic);
+	obs_data_set_string(data, "last_update", settings_.last_update.c_str());
+	obs_data_set_string(data, "custom_urls", JoinLines(settings_.custom_urls).c_str());
+	obs_data_set_string(data, "custom_rules", JoinLines(settings_.custom_rules).c_str());
+	obs_data_set_string(data, "whitelist", JoinLines(settings_.whitelist).c_str());
+	if (!obs_data_save_json_safe(data, path.c_str(), "tmp", "bak"))
+		Log(LOG_WARNING, "필터 설정 파일을 저장하지 못했습니다");
+	obs_data_release(data);
+}
+
+GlobalFilterSettings FilterService::Sanitize(const GlobalFilterSettings &raw) const
+{
+	GlobalFilterSettings out = raw;
+	if (out.variant != "standard" && out.variant != "unified" && out.variant != "classic")
+		out.variant = "standard";
+
+	std::vector<std::string> urls;
+	for (const auto &item : raw.custom_urls) {
+		std::string url = TrimCopy(item);
+		if (!IsValidHttpUrl(url))
+			continue;
+		if (std::find(urls.begin(), urls.end(), url) == urls.end())
+			urls.push_back(url);
+		if (urls.size() >= kMaxCustomUrls)
+			break;
+	}
+	out.custom_urls = std::move(urls);
+
+	std::vector<std::string> rules;
+	for (const auto &item : raw.custom_rules) {
+		std::string rule = TrimCopy(item);
+		if (rule.empty() || rule.size() > 512)
+			continue;
+		rules.push_back(rule);
+		if (rules.size() >= kMaxCustomRules)
+			break;
+	}
+	out.custom_rules = std::move(rules);
+
+	std::vector<std::string> wl;
+	std::set<std::string> seen;
+	for (const auto &item : raw.whitelist) {
+		std::string entry = TrimCopy(item);
+		if (entry.empty() || entry.size() > 253)
+			continue;
+		if (seen.insert(entry).second)
+			wl.push_back(entry);
+		if (wl.size() >= kMaxWhitelist)
+			break;
+	}
+	out.whitelist = std::move(wl);
+	return out;
+}
+
+bool FilterService::PushConfigToEngine(const GlobalFilterSettings &s)
+{
+	std::string json = "{";
+	json += "\"block_ads\":true";
+	json += ",\"variant\":\"" + JsonEscape(s.variant) + "\"";
+	json += std::string(",\"easylist\":") + (s.easylist ? "true" : "false");
+	json += std::string(",\"easyprivacy\":") + (s.easyprivacy ? "true" : "false");
+	json += std::string(",\"badware\":") + (s.badware ? "true" : "false");
+	json += ",\"custom_urls\":[";
+	for (size_t i = 0; i < s.custom_urls.size(); ++i) {
+		if (i)
+			json += ",";
+		json += "\"" + JsonEscape(s.custom_urls[i]) + "\"";
+	}
+	json += "],\"custom_rules\":[";
+	for (size_t i = 0; i < s.custom_rules.size(); ++i) {
+		if (i)
+			json += ",";
+		json += "\"" + JsonEscape(s.custom_rules[i]) + "\"";
+	}
+	json += "],\"whitelist\":[";
+	for (size_t i = 0; i < s.whitelist.size(); ++i) {
+		if (i)
+			json += ",";
+		json += "\"" + JsonEscape(s.whitelist[i]) + "\"";
+	}
+	json += "]";
+	json += std::string(",\"popup_block\":") + (s.popup_block ? "true" : "false");
+	json += std::string(",\"cosmetic\":") + (s.cosmetic ? "true" : "false");
+	json += "}";
+
+	std::lock_guard<std::mutex> lock(engine_m_);
+	std::string message;
+	bool ok = ffi_.Configure(json, &message);
+	if (!ok)
+		Log(LOG_ERROR, "필터 엔진 설정 적용 실패: %s", message.c_str());
+	return ok;
+}
+
+bool FilterService::LoadCacheIntoEngine(const std::string &key)
+{
+	std::string text;
+	if (!ReadTextFile(CachePath(key), text, kMaxListBytes) || text.empty())
+		return false;
+	std::lock_guard<std::mutex> lock(engine_m_);
+	std::string message;
+	if (!ffi_.SetListText(key, text, &message)) {
+		Log(LOG_WARNING, "캐시 목록 '%s'을(를) 엔진에 적재하지 못했습니다: %s", key.c_str(), message.c_str());
+		return false;
+	}
+	return true;
+}
+
+void FilterService::WriteCache(const std::string &key, const std::string &text) const
+{
+	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	if (!EnsureDirectory(dir)) {
+		Log(LOG_WARNING, "필터 캐시 디렉터리를 만들지 못했습니다");
+		return;
+	}
+	if (!WriteTextFile(CachePath(key), text))
+		Log(LOG_WARNING, "필터 캐시 파일을 쓰지 못했습니다: %s", key.c_str());
+}
+
+void FilterService::Start()
+{
+	std::vector<std::string> keys_to_load;
+	{
+		std::lock_guard<std::mutex> lock(settings_m_);
+		if (started_)
+			return;
+		started_ = true;
+		LoadSettingsLocked();
+	}
+	builtins_ = LoadBuiltinLists();
+	if (builtins_.empty()) {
+		Log(LOG_ERROR, "내장 필터 목록 카탈로그를 불러오지 못했습니다");
+	}
+
+	Log(LOG_INFO, "MuteAd 필터 엔진 ABI v%u, Rust 코어 초기화", AbiVersion());
+
+	// Load every cached built-in list regardless of the current selection so switching
+	// variants never needs a network round-trip when a cache exists.
+	for (const auto &list : builtins_)
+		LoadCacheIntoEngine(list.key);
+	GlobalFilterSettings snapshot;
+	{
+		std::lock_guard<std::mutex> lock(settings_m_);
+		snapshot = settings_;
+	}
+	for (const auto &url : snapshot.custom_urls)
+		LoadCacheIntoEngine(url);
+
+	PushConfigToEngine(snapshot);
+	{
+		std::lock_guard<std::mutex> lock(engine_m_);
+		std::string message;
+		if (!ffi_.Rebuild(&message))
+			Log(LOG_ERROR, "필터 엔진 스냅샷 빌드 실패: %s", message.c_str());
+	}
+
+	worker_ = std::thread([this] { WorkerLoop(); });
+}
+
+void FilterService::Shutdown()
+{
+	{
+		std::lock_guard<std::mutex> lock(settings_m_);
+		if (!started_)
+			return;
+		started_ = false;
+	}
+	{
+		std::lock_guard<std::mutex> lock(wake_m_);
+		stop_flag_ = true;
+	}
+	wake_cv_.notify_all();
+	if (worker_.joinable())
+		worker_.join();
+}
+
+GlobalFilterSettings FilterService::Settings() const
+{
+	std::lock_guard<std::mutex> lock(settings_m_);
+	return settings_;
+}
+
+std::string FilterService::LastUpdateText() const
+{
+	std::lock_guard<std::mutex> lock(settings_m_);
+	if (settings_.last_update.empty())
+		return obs_module_text("Filter.LastUpdateNever");
+	return settings_.last_update;
+}
+
+void FilterService::ApplySettings(const GlobalFilterSettings &raw)
+{
+	GlobalFilterSettings sanitized = Sanitize(raw);
+	{
+		std::lock_guard<std::mutex> lock(settings_m_);
+		sanitized.last_update = settings_.last_update;
+		settings_ = sanitized;
+		SaveSettingsLocked();
+	}
+	PushConfigToEngine(sanitized);
+	NotifyWorker(false);
+}
+
+void FilterService::UpdateNow()
+{
+	NotifyWorker(true);
+}
+
+void FilterService::NotifyWorker(bool force)
+{
+	{
+		std::lock_guard<std::mutex> lock(wake_m_);
+		wake_flag_ = true;
+		wake_force_ = wake_force_ || force;
+	}
+	wake_cv_.notify_all();
+}
+
+void FilterService::WorkerLoop()
+{
+	// Initial background refresh shortly after start (does not block OBS startup).
+	{
+		std::unique_lock<std::mutex> lock(wake_m_);
+		wake_cv_.wait_for(lock, std::chrono::seconds(2), [this] { return stop_flag_; });
+		if (stop_flag_)
+			return;
+		wake_flag_ = false;
+	}
+	bool force = false;
+	{
+		std::lock_guard<std::mutex> lock(wake_m_);
+		force = wake_force_;
+		wake_force_ = false;
+	}
+	RefreshNow(force);
+
+	for (;;) {
+		{
+			std::unique_lock<std::mutex> lock(wake_m_);
+			wake_cv_.wait_for(lock, kRefreshInterval, [this] { return stop_flag_ || wake_flag_; });
+			if (stop_flag_)
+				break;
+			wake_flag_ = false;
+			force = wake_force_;
+			wake_force_ = false;
+		}
+		RefreshNow(force);
+	}
+}
+
+void FilterService::RefreshNow(bool force)
+{
+	const GlobalFilterSettings settings = Settings();
+	if (builtins_.empty()) {
+		builtins_ = LoadBuiltinLists();
+	}
+
+	struct Target {
+		std::string key;
+		std::string url;
+	};
+	std::vector<Target> targets;
+	for (const auto &list : builtins_) {
+		if (IsBuiltinSelected(list, settings))
+			targets.push_back({list.key, list.url});
+	}
+	for (const auto &url : settings.custom_urls)
+		targets.push_back({url, url});
+
+	int refreshed = 0;
+	int skipped = 0;
+	int failed = 0;
+	for (const auto &target : targets) {
+		{
+			std::lock_guard<std::mutex> lock(wake_m_);
+			if (stop_flag_)
+				break;
+		}
+		const int64_t age = CacheAgeSeconds(CachePath(target.key));
+		if (!force && age >= 0 && age < kStaleAfterSeconds) {
+			++skipped;
+			continue;
+		}
+
+		std::string text;
+		std::wstring error;
+		Log(LOG_INFO, "필터 목록 다운로드 중: %s", target.url.c_str());
+		if (!HttpDownload(Utf8ToWide(target.url), text, error)) {
+			++failed;
+			Log(LOG_WARNING, "필터 목록 다운로드 실패 (%s): %s", target.url.c_str(),
+			    WideToUtf8(error).c_str());
+			continue;
+		}
+		{
+			std::lock_guard<std::mutex> lock(engine_m_);
+			std::string message;
+			if (!ffi_.SetListText(target.key, text, &message)) {
+				++failed;
+				Log(LOG_WARNING, "필터 목록 '%s' 엔진 적재 실패: %s", target.url.c_str(),
+				    message.c_str());
+				continue;
+			}
+		}
+		WriteCache(target.key, text);
+		++refreshed;
+	}
+
+	if (refreshed > 0) {
+		std::lock_guard<std::mutex> lock(engine_m_);
+		std::string message;
+		if (!ffi_.Rebuild(&message))
+			Log(LOG_ERROR, "필터 엔진 재빌드 실패: %s", message.c_str());
+		const std::string stamp = NowTimestamp();
+		{
+			std::lock_guard<std::mutex> lock2(settings_m_);
+			settings_.last_update = stamp;
+			SaveSettingsLocked();
+		}
+	}
+	Log(LOG_INFO, "필터 목록 갱신 완료: 성공 %d, 실패 %d (엔진 세대 %llu)", refreshed, failed,
+	    static_cast<unsigned long long>(ffi_.Generation()));
+}
+
+} // namespace mutead

@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: 0BSD
+// Thin C++ wrapper around the Rust `mutead-filter-ffi` C ABI.
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+struct MuteAdEngine;
+
+namespace mutead {
+
+struct BuiltinFilterList {
+	std::string key;
+	std::string name;
+	std::string url;
+	std::string variant; // "standard" | "unified" | "classic" | ""
+};
+
+// Owns one opaque MuteAdEngine token. All tokens share the process-wide Rust engine whose
+// configuration snapshot is an immutable Arc swapped atomically. Not copyable.
+class FilterFfi {
+public:
+	FilterFfi();
+	~FilterFfi();
+	FilterFfi(const FilterFfi &) = delete;
+	FilterFfi &operator=(const FilterFfi &) = delete;
+
+	bool valid() const { return engine_ != nullptr; }
+
+	bool Configure(const std::string &config_json, std::string *message = nullptr);
+	bool SetListText(const std::string &key, const std::string &text, std::string *message = nullptr);
+	bool ClearListText(const std::string &key, std::string *message = nullptr);
+	bool Rebuild(std::string *message = nullptr);
+
+	bool CheckRequest(const std::string &url, const std::string &source_url, const char *resource_type,
+			  const char *method) const;
+	bool ShouldBlockPopup(const std::string &opener_url, const std::string &target_url, bool user_initiated) const;
+	std::string CosmeticScript(const std::string &url) const;
+	std::string StatsJson() const;
+	uint64_t Generation() const;
+
+private:
+	MuteAdEngine *engine_ = nullptr;
+};
+
+std::vector<BuiltinFilterList> LoadBuiltinLists();
+std::string RealtimeHookScript();
+uint32_t AbiVersion();
+
+} // namespace mutead
