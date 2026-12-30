@@ -5,4 +5,6 @@
 
 struct obs_source_info;
 
-const struct obs_source_info *MuteAdSourceInfo();
+namespace mutead {
+const obs_source_info *MuteAdSourceInfo();
+}

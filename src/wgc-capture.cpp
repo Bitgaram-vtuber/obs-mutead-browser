@@ -161,12 +161,6 @@ void WgcCapture::Core::DetachAndReleaseDevice()
 		}
 		frame_handler_attached = false;
 	}
-	if (session) {
-		try {
-			session.IsEnabled(false);
-		} catch (...) {
-		}
-	}
 	for (auto &slot : slots)
 		slot.Reset();
 	for (auto &handle : shared_handles)
@@ -436,14 +430,9 @@ void WgcCapture::Core::Stop()
 
 void WgcCapture::Core::SetEnabled(bool enable)
 {
+	// WGC has no pause API: frames keep arriving, but while disabled OnFrameArrived drops
+	// them without copying to the shared texture, so GPU work and published output stop.
 	enabled.store(enable, std::memory_order_relaxed);
-	try {
-		std::lock_guard<std::mutex> lock(mutex);
-		if (stopped || !session)
-			return;
-		session.IsEnabled(enable);
-	} catch (...) {
-	}
 }
 
 WgcCapture::WgcCapture(uint32_t fps_limit) : core_(std::make_shared<Core>())

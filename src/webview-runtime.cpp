@@ -825,6 +825,23 @@ void WebViewRuntime::Impl::ResetRecovery(Session *session)
 	session->recovery_window_start = 0;
 }
 
+void WebViewRuntime::Impl::UpdateBrowserProcessId()
+{
+	// Every session shares the single WebView2 browser process, so any live webview can
+	// report its pid. Used by WASAPI process-loopback capture for the OBS audio mixer.
+	for (const auto &entry : sessions) {
+		const auto &session = entry.second;
+		if (!session || !session->webview)
+			continue;
+		UINT32 pid = 0;
+		if (SUCCEEDED(session->webview->get_BrowserProcessId(&pid)) && pid != 0) {
+			if (browser_pid.exchange(pid, std::memory_order_acq_rel) != pid)
+				Log(LOG_INFO, "MuteAd: WebView2 브라우저 프로세스 PID=%u", pid);
+			return;
+		}
+	}
+}
+
 void WebViewRuntime::Impl::RecoverSession(uint64_t id, COREWEBVIEW2_PROCESS_FAILED_KIND kind)
 {
 	Session *session = FindSession(id);

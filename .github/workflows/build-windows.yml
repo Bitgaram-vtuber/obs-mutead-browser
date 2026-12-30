@@ -22,7 +22,7 @@ env:
 jobs:
   test:
     name: Rust tests & FFI header check
-    runs-on: windows-2022
+    runs-on: windows-2025
     permissions:
       contents: read
     steps:
@@ -79,7 +79,7 @@ jobs:
   build:
     name: Build OBS plugin (Windows x64)
     needs: test
-    runs-on: windows-2022
+    runs-on: windows-2025
     permissions:
       contents: write
     defaults:

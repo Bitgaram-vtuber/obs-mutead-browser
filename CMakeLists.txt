@@ -43,7 +43,8 @@ if(NOT MUTEAD_WEBVIEW2_DIR)
 	set(_mutead_wv2_root "${CMAKE_BINARY_DIR}/_deps/webview2-sdk")
 	set(_mutead_wv2_nupkg
 	    "${_mutead_wv2_root}/microsoft.web.webview2.${MUTEAD_WEBVIEW2_VERSION}.nupkg")
-	if(NOT EXISTS "${_mutead_wv2_root}/pkg/build/native/include/WebView2.h")
+	if(NOT EXISTS "${_mutead_wv2_root}/pkg/build/native/include/WebView2.h"
+	   AND NOT EXISTS "${_mutead_wv2_root}/build/native/include/WebView2.h")
 		file(MAKE_DIRECTORY "${_mutead_wv2_root}")
 		message(STATUS "MuteAd: downloading WebView2 SDK ${MUTEAD_WEBVIEW2_VERSION}")
 		file(
@@ -62,6 +63,11 @@ if(NOT MUTEAD_WEBVIEW2_DIR)
 		file(ARCHIVE_EXTRACT INPUT "${_mutead_wv2_nupkg}" DESTINATION "${_mutead_wv2_root}")
 	endif()
 	set(MUTEAD_WEBVIEW2_DIR "${_mutead_wv2_root}/pkg/build/native")
+	# CMake's ARCHIVE_EXTRACT may strip the single top-level "pkg/" directory of the .nupkg.
+	if(NOT EXISTS "${MUTEAD_WEBVIEW2_DIR}/include/WebView2.h"
+	   AND EXISTS "${_mutead_wv2_root}/build/native/include/WebView2.h")
+		set(MUTEAD_WEBVIEW2_DIR "${_mutead_wv2_root}/build/native")
+	endif()
 endif()
 
 set(MUTEAD_WEBVIEW2_INCLUDE_DIR "${MUTEAD_WEBVIEW2_DIR}/include")
@@ -166,6 +172,7 @@ target_link_libraries(mutead
 		winhttp
 		mmdevapi
 		dwmapi
+		ntdll
 		windowsapp
 		runtimeobject)
 

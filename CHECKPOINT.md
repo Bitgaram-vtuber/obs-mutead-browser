@@ -32,7 +32,15 @@
 
 - Run 1 (`52861325443`, commit `05b4eee`): failed with 0 jobs — job-level `env` used
   `runner.workspace`, which GitHub rejects at workflow validation time. Moved path setup into
-  a step deriving `obs` from `github.workspace`; `actionlint` reports no errors. Run 2 pending.
+  a step deriving `obs` from `github.workspace`; `actionlint` reports no errors.
+- Run 2 (`52862683068`, commit `fd4c993`): workflow file accepted (`Build Windows`), but the
+  `windows-2022` job stayed queued; switched runners to `windows-2025`.
+- Local Windows hardware verification (MSVC 19.51 / VS 18 BuildTools, OBS 33.1.0 SDK built
+  from source, WebView2 SDK 1.0.4443.33): `mutead.dll` compiles and links cleanly after fixes
+  (header namespace for `MuteAdSourceInfo`, audio activation/`os_gettime_ns` includes, removed
+  non-existent WGC `IsEnabled`, implemented `UpdateBrowserProcessId`, linked `ntdll` for Rust
+  std, WebView2 `.nupkg` extraction path fallback in `CMakeLists.txt`). Exports verified:
+  `obs_module_load/unload/ver`; depends on `obs.dll` + system DLLs only (no WebView2Loader).
 
 ## Next
 

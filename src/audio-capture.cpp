@@ -6,8 +6,11 @@
 
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
+#include <mmdeviceapi.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
+
+#include <util/platform.h>
 
 #include <atomic>
 #include <mutex>
