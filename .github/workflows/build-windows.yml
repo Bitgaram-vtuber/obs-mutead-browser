@@ -85,14 +85,17 @@ jobs:
     defaults:
       run:
         shell: pwsh
-    env:
-      OBS_DIR: ${{ runner.workspace }}\obs
-      OBS_SRC: ${{ runner.workspace }}\obs\src\obs-studio-33.1.0
-      OBS_BUILD: ${{ runner.workspace }}\obs\build
-      OBS_PREFIX: ${{ runner.workspace }}\obs\prefix
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set OBS workspace paths
+        run: |
+          $obsRoot = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "obs"
+          Add-Content -Path $env:GITHUB_ENV -Value "OBS_DIR=$obsRoot" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "OBS_SRC=$obsRoot\src\obs-studio-33.1.0" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "OBS_BUILD=$obsRoot\build" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "OBS_PREFIX=$obsRoot\prefix" -Encoding utf8
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -104,8 +107,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ${{ runner.workspace }}\obs\src\obs-studio-33.1.0\.deps
-            ${{ runner.workspace }}\obs\prefix
+            ${{ github.workspace }}/../obs/src/obs-studio-33.1.0/.deps
+            ${{ github.workspace }}/../obs/prefix
           key: obs-${{ env.OBS_VERSION }}-deps-${{ env.OBS_DEPS_VERSION }}-v1
 
       - name: Cache Cargo registry

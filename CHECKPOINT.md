@@ -1,6 +1,6 @@
 # MuteAd Progress Checkpoint
 
-- Status: IN_PROGRESS (M1–M5 implemented locally, CI build verification pending)
+- Status: IN_PROGRESS (M1–M5 implemented, pushed; CI run 1 rejected the workflow YAML — fixed, run 2 pending)
 - Repository: `Bitgaram-vtuber/obs-mutead-browser` (private)
 - Last updated: 2026-12-30
 
@@ -28,8 +28,13 @@
 - [ ] Real-machine verification on `DESKTOP-4LJB0EC` (Intel Iris Xe) per `TEST_PLAN.md` —
       deferred: machine currently offline and lacks CMake/Ninja.
 
+## CI log
+
+- Run 1 (`52861325443`, commit `05b4eee`): failed with 0 jobs — job-level `env` used
+  `runner.workspace`, which GitHub rejects at workflow validation time. Moved path setup into
+  a step deriving `obs` from `github.workspace`; `actionlint` reports no errors. Run 2 pending.
+
 ## Next
 
-1. Commit and push all files to `main`.
-2. Watch the `Build Windows` workflow; on failure read logs, fix, commit, push, re-run.
-3. On green build: record build run URL below and set Status to DONE.
+1. Watch the `Build Windows` workflow; on failure read logs, fix, commit, push, re-run.
+2. On green build: record build run URL below and set Status to DONE.
