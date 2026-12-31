@@ -201,8 +201,8 @@ Sleep mode is a per-source property: `auto` (default), `always` (Always full sle
   and only falls back to `Engine::new_with_filter_set` `.txt` parsing when the file is
   missing, stale, truncated or corrupt (adblock-rust header/checksum validation rejects
   corruption). The `.txt` list cache remains the source of truth for fallback. Parse and
-  restore durations are logged (`mutead: 필터 엔진 바이너리 캐시 복원 완료 (...)`) and
-  measured values are recorded in CHECKPOINT.md. `ApplySettings()` also saves the binary
+  restore durations are logged (`mutead: 필터 엔진 바이너리 캐시 복원 완료 (...)`).
+  `ApplySettings()` also saves the binary
   cache immediately after `Configure()` rebuilds the engine, so filter option/custom
   rule/whitelist changes do not force `.txt` reparsing on the next OBS start.
 
