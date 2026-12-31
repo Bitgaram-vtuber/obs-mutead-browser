@@ -148,7 +148,7 @@ OBS에서 **`MuteAd 브라우저 (광고 차단)`** 소스를 추가하고 **속
 ### ⚠️ 잠깐! 옛날 OBS 플러그인 폴더 지원이 종료됩니다 (`OBS 34.0`부터)
 
 예전 블로그나 유튜브 설치법에서는 대부분 플러그인을 **`C:\Program Files\obs-studio\obs-plugins\64bit\`**에 넣으라고 안내합니다.
-하지만 **OBS 공식 정책(`Legacy Plugin Developer Info`, 2026-09-21 안내)**에 따라 **`OBS 34.0`부터는 아래 구형 경로가 더 이상 지원되지 않습니다.**
+하지만 **OBS 공식 정책([Legacy Plugin Developer Info](https://obsproject.com/kb/legacy-plugin-developer-info), 2026-09-21 안내)**에 따라 **`OBS 34.0`부터는 아래 구형 경로가 더 이상 지원되지 않습니다.**
 
 | 구분 | 경로 | 상태 |
 | --- | --- | --- |
