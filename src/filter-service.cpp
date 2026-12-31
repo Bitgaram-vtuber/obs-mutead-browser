@@ -576,7 +576,16 @@ void FilterService::ApplySettings(const GlobalFilterSettings &raw)
 		settings_ = sanitized;
 		SaveSettingsLocked();
 	}
-	PushConfigToEngine(sanitized);
+	if (PushConfigToEngine(sanitized)) {
+		// Configure() already rebuilt the engine snapshot; persist its binary cache now so
+		// the next OBS start restores it without reparsing the .txt lists.
+		std::string cache_key;
+		{
+			std::lock_guard<std::mutex> lock(engine_m_);
+			cache_key = ffi_.CacheKey();
+		}
+		SaveEngineCache(cache_key);
+	}
 	NotifyWorker(false);
 }
 

@@ -92,6 +92,7 @@ struct MuteAdSource {
 	gs_texture_t *textures[WgcCapture::kSlotCount] = {};
 	HANDLE texture_handles[WgcCapture::kSlotCount] = {};
 	const WgcCapture *texture_owner = nullptr;
+	uint64_t texture_generation = 0;
 	uint32_t draw_slot = 0;
 	bool has_drawing_slot = false;
 
@@ -378,6 +379,7 @@ void SourceDestroy(void *ptr)
 	}
 	obs_leave_graphics();
 	data->texture_owner = nullptr;
+	data->texture_generation = 0;
 	data->has_drawing_slot = false;
 	capture.reset();
 	delete data;
@@ -473,25 +475,44 @@ void SourceVideoTick(void *ptr, float seconds)
 	if (capture) {
 		uint32_t slot = 0;
 		uint64_t sequence = 0;
-		if (capture->AcquireLatest(slot, sequence) && slot < WgcCapture::kSlotCount) {
+		uint64_t generation = 0;
+		const WgcCapture::AcquireResult result = capture->AcquireLatest(slot, sequence, generation);
+		auto drop_cached_textures = [&]() {
+			if (data->has_drawing_slot)
+				capture->ReleaseDrawing(data->draw_slot);
+			obs_enter_graphics();
+			for (uint32_t i = 0; i < WgcCapture::kSlotCount; ++i) {
+				if (data->textures[i]) {
+					gs_texture_destroy(data->textures[i]);
+					data->textures[i] = nullptr;
+				}
+				data->texture_handles[i] = nullptr;
+			}
+			obs_leave_graphics();
+			data->has_drawing_slot = false;
+		};
+		if (result == WgcCapture::AcquireResult::Reset) {
+			// Producer invalidated the published frame (resize / stop / start): stop drawing
+			// the old texture immediately so no stale frame lingers, then acknowledge.
+			drop_cached_textures();
+			data->texture_owner = capture.get();
+			data->texture_generation = generation;
+			capture->AcknowledgeGeneration(generation);
+		} else if (result == WgcCapture::AcquireResult::NewFrame && slot < WgcCapture::kSlotCount) {
 			HANDLE shared_handle = capture->SlotSharedHandle(slot);
-			if (shared_handle) {
-				if (data->texture_owner != capture.get()) {
-					// Recreated WebView2 session: drop OBS wrappers of the old capture.
-					obs_enter_graphics();
-					for (uint32_t i = 0; i < WgcCapture::kSlotCount; ++i) {
-						if (data->textures[i]) {
-							gs_texture_destroy(data->textures[i]);
-							data->textures[i] = nullptr;
-						}
-						data->texture_handles[i] = nullptr;
-					}
-					obs_leave_graphics();
+			// gs_texture_open_shared() takes a 32-bit legacy D3D11_RESOURCE_MISC_SHARED
+			// shared HANDLE (not an NT handle); OBS's public API does not accept arbitrary
+			// NT handles, so keep the legacy handle and reject anything wider than 32 bits.
+			if (shared_handle && reinterpret_cast<uintptr_t>(shared_handle) <= 0xFFFFFFFFull) {
+				if (data->texture_owner != capture.get() ||
+				    data->texture_generation != generation) {
+					// New capture object or new WGC slot generation (resize / restart):
+					// release every OBS wrapper from the previous generation first.
+					drop_cached_textures();
 					data->texture_owner = capture.get();
-					data->has_drawing_slot = false;
+					data->texture_generation = generation;
 				}
 				if (data->textures[slot] && data->texture_handles[slot] != shared_handle) {
-					// WGC recreated its slots (resize): re-open this slot's handle.
 					obs_enter_graphics();
 					gs_texture_destroy(data->textures[slot]);
 					data->textures[slot] = nullptr;
@@ -515,6 +536,9 @@ void SourceVideoTick(void *ptr, float seconds)
 					if (had_old && old_slot != slot)
 						capture->ReleaseDrawing(old_slot);
 					capture->CommitDrawing(slot);
+					// All old-generation OBS textures are gone and the new one is ready;
+					// the producer may now release retired slot textures safely.
+					capture->AcknowledgeGeneration(generation);
 				}
 			}
 		}

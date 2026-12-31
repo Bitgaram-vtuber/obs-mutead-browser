@@ -77,8 +77,18 @@ OBS (graphics thread)             UI thread (STA, process-wide)          WGC wor
    readback or CPU memory copy exists anywhere in the pipeline.
 4. The OBS graphics thread caches one OBS shared texture per WGC slot
    (`gs_texture_open_shared`) and reuses it across frames; it reopens a slot only when the
-   capture object or shared handle changes (session recreation / resize), and draws the
-   latest slot with `gs_draw_sprite` inside a pushed premultiplied-alpha blend state.
+   capture object, slot-set generation or shared handle changes (session recreation /
+   resize), and draws the latest slot with `gs_draw_sprite` inside a pushed
+   premultiplied-alpha blend state. The publication carries a slot-set generation; on
+   `Resize()`/`Stop()`/`Start()` the producer invalidates the publication (`published = 0`,
+   generation++, sequence++), the consumer receives `AcquireResult::Reset`, stops drawing
+   and destroys its cached OBS textures immediately (no stale frame during popup
+   restore/resize), then calls `AcknowledgeGeneration(new_generation)`. Retired slot sets
+   are kept alive by WGC in a retired queue and released only after that acknowledgement,
+   so `Resize()` never releases a shared texture while the OBS graphics thread may still be
+   drawing it. `gs_texture_open_shared` receives the legacy 32-bit
+   `D3D11_RESOURCE_MISC_SHARED` shared HANDLE (guarded to <= 32 bits); OBS's API does not
+   accept arbitrary NT handles.
 5. **Dirty-frame optimization (④):** if the sequence number has not changed since the last
    draw, the graphics thread skips drawing entirely, so idle pages cost no GPU bandwidth.
    Resizing replaces slots atomically; the old slots are released only when the graphics
@@ -142,9 +152,21 @@ Sleep mode is a per-source property: `auto` (default), `always` (Always full sle
   per URL + engine generation and remembers what script is already present in the current
   document, so `DOMContentLoaded`, `NavigationCompleted` and refresh callbacks do not inject
   the same CSS twice; removing custom CSS injects a removal script. The Rust core also
-  caches cosmetic scripts per host (bounded 128 entries) stamped with the snapshot
-  generation, so repeated queries for the same domain never rerun selector generation until
-  the filters change.
+  caches cosmetic scripts per normalized `(host, path)` (lower-case host, query/fragment
+  removed, bounded 128 entries) stamped with the snapshot generation, so repeated queries
+  for the same page never rerun selector generation until the filters change and
+  path-specific results cannot leak between paths on one host.
+- **Iframe origin limitation:** `WebResourceRequested` evaluates subresources, including
+  cross-origin iframe subresources, against `session->current_url` (the top-level document)
+  as the source URL. The request `Referer` header is intentionally not trusted for iframe
+  origin derivation: pages can omit/alter it via referrer policy, it is frequently absent,
+  and reading it through `ICoreWebView2HttpRequestHeaders` would add COM/UTF-8 work to every
+  synchronous request on the UI thread. Document/iframe navigations whose target URL is
+  whitelisted are still allowed by the Rust `document` check. This is a known first-party
+  attribution limitation, chosen to keep the fast path allocation-light and deterministic.
+- **Event handler lifetime:** every `add_*` registration token is stored on the session and
+  removed in reverse order in `CloseController()` / `TeardownSession()` (with COM pointer
+  checks) before the WebView2 interfaces are released.
 - `ProcessFailed` is handled with a bounded automatic recovery: at most 3 recoveries per
   60 seconds window; beyond that the session logs and stays idle instead of looping.
 - **Rust workspace:**
@@ -171,14 +193,18 @@ Sleep mode is a per-source property: `auto` (default), `always` (Always full sle
 - **Engine binary cache (optimization ②):** after a rebuild, `SharedEngine::export_snapshot`
   serializes the compiled adblock-rust engine (`Engine::serialize`) and `FilterService`
   writes it to `filter-cache\engine-<cache_key>.bin` (stale `engine-*.bin` files removed).
-  On startup it computes the cache key (FNV-1a 64 over cache format, core version, built-in
-  list URLs, fallback rules, full config JSON including custom URLs/rules/whitelist, and
-  key+length+hash of every stored list text), tries `mutead_engine_restore_snapshot` first
+  On startup it computes the cache key (FNV-1a 64 with length prefixes over cache format,
+  core version, built-in list URLs, fallback rules, full config JSON including custom
+  URLs/rules/whitelist, and key+length+hash of every stored list text; SHA-256 was not
+  adopted because the workspace has no `sha2` crate in `Cargo.lock` and adding a new
+  dependency was not justified for a local cache key), tries `mutead_engine_restore_snapshot` first
   and only falls back to `Engine::new_with_filter_set` `.txt` parsing when the file is
   missing, stale, truncated or corrupt (adblock-rust header/checksum validation rejects
   corruption). The `.txt` list cache remains the source of truth for fallback. Parse and
   restore durations are logged (`mutead: 필터 엔진 바이너리 캐시 복원 완료 (...)`) and
-  measured values are recorded in CHECKPOINT.md.
+  measured values are recorded in CHECKPOINT.md. `ApplySettings()` also saves the binary
+  cache immediately after `Configure()` rebuilds the engine, so filter option/custom
+  rule/whitelist changes do not force `.txt` reparsing on the next OBS start.
 
 ### Built-in filter lists
 
@@ -196,16 +222,18 @@ and are documented in `THIRD_PARTY_NOTICES.md`.
 
 ## 6. Audio mixer integration and automatic duplicate prevention
 
-- **One output source per environment:** the UI thread maintains an audio owner for each
-  `CoreWebView2Environment` (`EnvSlot::audio_owner`). On `IsDocumentPlayingAudioChanged`,
-  navigation, controller creation/destruction and session teardown it recomputes the owner:
-  a source whose `shared->audio_playing` is true wins (most recently started playback
-  first), otherwise the lowest active session id in that environment is the fallback so
-  audio is ready as soon as any page starts playing. Only the owner gets
-  `shared->audio_output_enabled = true`; every other source in the same environment skips
-  WASAPI capture entirely (and stops an existing capture if ownership moves). This means
-  the shared environment never produces duplicate/echoed audio, with no user action or
-  warning popups.
+- **One output source per environment (sticky owner):** the UI thread maintains an audio
+  owner for each `CoreWebView2Environment` (`EnvSlot::audio_owner`). On
+  `IsDocumentPlayingAudioChanged`, navigation, controller creation/destruction and session
+  teardown it recomputes the owner. The existing owner is **sticky while it is still
+  playing audio**, so a brief notification sound from another source cannot steal the
+  output. Only when the owner stops playing, closes or disappears does another playing
+  source (most recently started playback first) take over, or else the lowest active
+  session id in that environment becomes the fallback so audio is ready as soon as any page
+  starts playing. Only the owner gets `shared->audio_output_enabled = true`; every other
+  source in the same environment skips WASAPI capture entirely (and stops an existing
+  capture if ownership moves). This means the shared environment never produces
+  duplicate/echoed audio, with no user action or warning popups.
 - **Isolated audio:** sources with the single bottom checkbox enabled live in their own
   environment with their own browser process, so each has its own Audio Service PID, OBS
   mixer entry and volume slider. Default (OFF) sources share one environment, one memory
@@ -216,7 +244,9 @@ and are documented in `THIRD_PARTY_NOTICES.md`.
   `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`) for the browser process ID reported
   by `get_BrowserProcessId` and stored per session in `SessionShared::browser_pid`. The
   48 kHz / stereo / 16-bit PCM stream is converted to planar float and sent to
-  `obs_source_output_audio()` with monotonic timestamps. If the browser PID changes after a
+  `obs_source_output_audio()` with monotonic timestamps. Each packet's timestamp is compared
+  with `os_gettime_ns() - duration` and resynchronized when more than 100 ms off, preventing
+  permanent A/V drift after pauses or underruns. If the browser PID changes after a
   `ProcessFailed` recovery, capture restarts on the new PID.
 
 ## 7. Teardown order

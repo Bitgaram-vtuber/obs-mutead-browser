@@ -36,7 +36,10 @@ pub const FALLBACK_RULES: &str = "\
 
 /// Minimal read-only grouping hook. It wraps WebSocket/EventSource constructors only to
 /// count open instances and reports the typed JSON message `mutead:realtime` back to the
-/// host. It never rewrites, blocks, or inspects payloads.
+/// host. WebSocket releases on close/error; EventSource releases immediately when
+/// `close()` is called (the spec fires no close event) and otherwise only on `error` when
+/// `readyState === CLOSED` (2), because `error` also fires during automatic reconnection.
+/// It never rewrites, blocks, or inspects payloads.
 pub const REALTIME_HOOK_JS: &str = r#"(function () {
   'use strict';
   if (window.__muteadRealtimeHookInstalled) { return; }
@@ -58,7 +61,7 @@ pub const REALTIME_HOOK_JS: &str = r#"(function () {
       }
     } catch (e) {}
   }
-  function wrap(name, counter) {
+  function wrap(name, counter, isEventSource) {
     var Native = window[name];
     if (typeof Native !== 'function') { return; }
     var Wrapped = function (a, b) {
@@ -68,10 +71,28 @@ pub const REALTIME_HOOK_JS: &str = r#"(function () {
       function release() {
         if (!done) { done = true; counter.bump(-1); }
       }
-      try {
-        instance.addEventListener('close', release);
-        instance.addEventListener('error', release);
-      } catch (e) {}
+      if (isEventSource) {
+        try {
+          var nativeClose = instance.close;
+          if (typeof nativeClose === 'function') {
+            instance.close = function () {
+              release();
+              return nativeClose.apply(instance, arguments);
+            };
+          }
+        } catch (e) {}
+        try {
+          instance.addEventListener('error', function () {
+            var closed = typeof Native.CLOSED !== 'undefined' ? Native.CLOSED : 2;
+            if (instance.readyState === closed) { release(); }
+          });
+        } catch (e) {}
+      } else {
+        try {
+          instance.addEventListener('close', release);
+          instance.addEventListener('error', release);
+        } catch (e) {}
+      }
       return instance;
     };
     try { Wrapped.prototype = Native.prototype; } catch (e) {}
@@ -82,8 +103,8 @@ pub const REALTIME_HOOK_JS: &str = r#"(function () {
     } catch (e) {}
     try { window[name] = Wrapped; } catch (e) {}
   }
-  wrap('WebSocket', { bump: function (d) { wsActive = Math.max(0, wsActive + d); post(); } });
-  wrap('EventSource', { bump: function (d) { esActive = Math.max(0, esActive + d); post(); } });
+  wrap('WebSocket', { bump: function (d) { wsActive = Math.max(0, wsActive + d); post(); } }, false);
+  wrap('EventSource', { bump: function (d) { esActive = Math.max(0, esActive + d); post(); } }, true);
   post();
 })();"#;
 

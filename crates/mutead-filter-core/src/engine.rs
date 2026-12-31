@@ -177,6 +177,23 @@ struct CosmeticCache {
     entries: HashMap<String, Option<String>>,
 }
 
+/// Normalized cosmetic cache key: lower-case host + path with query/fragment removed.
+/// Path-specific cosmetic exceptions/rules must never leak between different paths.
+pub(crate) fn cosmetic_cache_key(url: &str) -> Option<String> {
+    let host = host_slice_from_url(url)?.to_ascii_lowercase();
+    let trimmed = url.trim();
+    let scheme_end = trimmed.find("://")?;
+    let rest = &trimmed[scheme_end + 3..];
+    let authority_end = rest
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(rest.len());
+    let after = &rest[authority_end..];
+    let path_end = after.find(|c| c == '?' || c == '#').unwrap_or(after.len());
+    let path = &after[..path_end];
+    let path = if path.is_empty() { "/" } else { path };
+    Some(format!("{host}{path}"))
+}
+
 #[derive(Serialize)]
 struct StatsView<'a> {
     generation: u64,
@@ -451,19 +468,19 @@ impl SharedEngine {
         if is_url_whitelisted(url, &config.whitelist) {
             return None;
         }
-        let Some(host_slice) = host_slice_from_url(url) else {
+        let Some(cache_key) = cosmetic_cache_key(url) else {
             return None;
         };
-        let host = host_slice.to_ascii_lowercase();
-        // Per-host cache stamped with the snapshot generation so repeated calls for the
-        // same domain never re-run selector generation until the filters change.
+        // Per-(host, path) cache stamped with the snapshot generation so repeated calls for
+        // the same page never re-run selector generation until the filters change, while
+        // path-specific cosmetic results stay isolated between paths on the same host.
         {
             if let Ok(mut cache) = self.cosmetic_cache.lock() {
                 if cache.generation != bundle.generation {
                     cache.entries.clear();
                     cache.generation = bundle.generation;
                 }
-                if let Some(cached) = cache.entries.get(&host) {
+                if let Some(cached) = cache.entries.get(&cache_key) {
                     return cached.clone();
                 }
             }
@@ -495,7 +512,7 @@ impl SharedEngine {
             if cache.entries.len() >= MAX_COSMETIC_CACHE_ENTRIES {
                 cache.entries.clear();
             }
-            cache.entries.insert(host, script.clone());
+            cache.entries.insert(cache_key, script.clone());
         }
         script
     }

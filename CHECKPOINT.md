@@ -111,6 +111,33 @@ Implemented on top of `e7cc42f` (Track A+B + Korean IME baseline, CI run `529549
   interactive rendering/audio/IME checks) remain covered by `TEST_PLAN.md` manual checks;
   no Windows GUI is available in this cloud sandbox.
 
+## M8 — 코드 리뷰 지적 11건 안정화 (2026-12-31)
+
+- 상태: 구현·로컬 테스트 완료, CI/아티팩트 확인 대기 (아래 CI run/artifact 항목은 완료 후 갱신)
+- 1) WASAPI 타임스탬프: 패킷마다 `now - duration`과 비교해 100 ms 초과 차이 시 재동기화
+  (`src/audio-capture.cpp`).
+- 2) WGC `Resize()` 레이스: 슬롯 세대(generation) + `published` 패킹 + 소비자
+  `AcknowledgeGeneration()` 도입, 이전 슬롯 세대는 ack 전까지 retired 큐에 보관.
+  `gs_texture_open_shared` 32비트 레거시 `D3D11_RESOURCE_MISC_SHARED` 핸들 전용 주석/가드 추가
+  (`src/wgc-capture.*`, `src/mutead-source.cpp`).
+- 3) `RestoreHostSurface()` 잔상: `Stop()`/`Start()`/`Resize()`가 publication을 무효화하고
+  소비자는 `AcquireResult::Reset`에서 즉시 캐시 텍스처를 버리고 그리기를 중단.
+- 4) Track A 비ASCII 키 누수: `HasNonAscii(key.text)`는 `pressed_keys`에 push하지 않음.
+- 5) 오디오 대표 소스 sticky leader: 기존 owner가 재생 중이면 유지, 중지/종료 시에만 재선출.
+- 6) 코스메틱 캐시 키: `(host, path)` 정규화(소문자 host, query/fragment 제거, 상한 128 유지)
+  + Rust 단위 테스트 `cosmetic_cache_key_normalizes_host_and_path` 추가.
+- 7) WebView2 이벤트 토큰: 9개 `add_*` 토큰을 세션에 저장하고 `RemoveEventHandlers()`로
+  역순 해제(`CloseController()`, `TeardownSession()`), COM 포인터 유효성 체크 포함.
+- 8) `OnWebResourceRequested` iframe 출처: Referer는 페이지 정책으로 생략/변조 가능하고 동기
+  경로에 헤더 조회 비용이 추가되므로 신뢰하지 않음. top-level `current_url` 기준 판정 한계를
+  코드 주석과 ARCHITECTURE.md에 명시 (동기 fast-path 유지).
+- 9) `compute_cache_key`: `Cargo.lock`에 `sha2`가 없어 새 의존성을 추가하지 않고 기존
+  FNV-1a 64비트(+길이 프리픽스) 유지, 사유를 ARCHITECTURE.md/본 파일에 기록.
+- 10) `REALTIME_HOOK_JS`: EventSource `close()` 래핑으로 즉시 감소, `error`는
+  `readyState === CLOSED(2)`일 때만 감소; WebSocket은 기존 close/error + done 플래그 유지.
+  Node 목으로 재연결 error 미감소/close 즉시 감소/중복 감소 방지 검증.
+- 11) `FilterService::ApplySettings()`: 엔진 재빌드 성공 후 `SaveEngineCache(cache_key)` 즉시 저장.
+
 ## CI log
 
 - Run 1 (`52861325443`, commit `05b4eee`): failed with 0 jobs — job-level `env` used

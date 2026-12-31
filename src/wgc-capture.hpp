@@ -44,7 +44,18 @@ public:
 	bool IsEnabled() const;
 
 	// Consumer side (OBS graphics thread only).
-	bool AcquireLatest(uint32_t &slot, uint64_t &sequence);
+	enum class AcquireResult {
+		NoChange, // same sequence as last call: keep drawing the cached texture
+		NewFrame, // a new frame is published in `slot` (generation identifies the slot set)
+		Reset,    // publication was invalidated (resize / stop / start): drop cached textures
+	};
+	// Reads the latest publication. `generation` is the slot-set generation that owns the
+	// returned handle; on Reset it is the current (invalidated) generation.
+	AcquireResult AcquireLatest(uint32_t &slot, uint64_t &sequence, uint64_t &generation);
+	// Called by the consumer after it has destroyed its OBS textures for all older
+	// generations and switched to `generation`. Lets the producer release retired slot
+	// textures that could otherwise race with the OBS graphics thread during Resize().
+	void AcknowledgeGeneration(uint64_t generation);
 	HANDLE SlotSharedHandle(uint32_t slot) const;
 	void CommitDrawing(uint32_t slot);
 	void ReleaseDrawing(uint32_t slot);

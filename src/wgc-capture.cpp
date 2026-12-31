@@ -20,7 +20,9 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <winrt/Windows.Graphics.Capture.h>
 
+#include <array>
 #include <atomic>
+#include <deque>
 #include <mutex>
 
 namespace mutead {
@@ -108,6 +110,19 @@ struct WgcCapture::Core {
 	std::atomic<uint64_t> sequence{0};
 	std::atomic<uint64_t> observed_sequence{0};
 	std::atomic<HANDLE> shared_handles[kSlotCount]{};
+	// (generation << 4) | (slot + 1); 0 means no valid published frame.
+	std::atomic<uint64_t> published{0};
+	std::atomic<uint64_t> generation{1};
+	std::atomic<uint64_t> consumer_acked_generation{0};
+
+	// Retired slot sets kept alive until the OBS consumer acknowledges the switch.
+	struct RetiredSlots {
+		uint64_t generation = 0;
+		std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, kSlotCount> slots;
+		std::array<HANDLE, kSlotCount> handles{};
+	};
+	std::mutex retired_mutex;
+	std::deque<RetiredSlots> retired;
 
 	// Guarded by `mutex`.
 	bool stopped = true;
@@ -129,7 +144,10 @@ struct WgcCapture::Core {
 
 	void ConfigureSession(const wgc::GraphicsCaptureSession &target);
 	void ReleaseLocked();
+	void DetachDeviceLocked(bool clear_retired);
 	void DetachAndReleaseDevice();
+	void InvalidatePublishedLocked();
+	void ArchiveActiveSlotsLocked();
 	void OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sender);
 	bool Start(const std::shared_ptr<Core> &self, HWND hwnd, uint32_t w, uint32_t h);
 	bool Resize(const std::shared_ptr<Core> &self, uint32_t w, uint32_t h);
@@ -150,12 +168,45 @@ void WgcCapture::Core::ConfigureSession(const wgc::GraphicsCaptureSession &targe
 	}
 }
 
+void WgcCapture::Core::InvalidatePublishedLocked()
+{
+	// Invalidate any currently published frame and wake the consumer with a new sequence
+	// number so it receives AcquireResult::Reset and drops its cached OBS textures.
+	published.store(0, std::memory_order_release);
+	latest_slot.store(-1, std::memory_order_release);
+	drawing_slot.store(-1, std::memory_order_release);
+	generation.fetch_add(1, std::memory_order_acq_rel);
+	sequence.fetch_add(1, std::memory_order_release);
+}
+
+void WgcCapture::Core::ArchiveActiveSlotsLocked()
+{
+	bool any = false;
+	for (const auto &slot : slots) {
+		if (slot) {
+			any = true;
+			break;
+		}
+	}
+	if (!any)
+		return;
+	RetiredSlots old;
+	old.generation = generation.load(std::memory_order_relaxed);
+	for (uint32_t i = 0; i < kSlotCount; ++i) {
+		old.slots[i] = slots[i];
+		old.handles[i] = shared_handles[i].load(std::memory_order_relaxed);
+	}
+	std::lock_guard<std::mutex> lock(retired_mutex);
+	retired.push_back(std::move(old));
+}
+
 void WgcCapture::Core::ReleaseLocked()
 {
-	// Full teardown (idempotent): phase 1 first (in case it was not called yet), then
-	// close the WGC session/frame pool and drop the remaining WinRT references.
+	// Full teardown (idempotent): keep the old slot generation alive until the consumer
+	// acknowledges the reset, then release the D3D11 device and close the WGC session/pool.
+	ArchiveActiveSlotsLocked();
 	if (!stopped || frame_handler_attached || session || pool || context || device)
-		DetachAndReleaseDevice();
+		DetachDeviceLocked(false);
 	if (session) {
 		try {
 			session.Close();
@@ -166,8 +217,6 @@ void WgcCapture::Core::ReleaseLocked()
 	pool = nullptr;
 	item = nullptr;
 	winrt_device = nullptr;
-	latest_slot.store(-1, std::memory_order_release);
-	drawing_slot.store(-1, std::memory_order_release);
 	width.store(0, std::memory_order_release);
 	height.store(0, std::memory_order_release);
 	target_hwnd = nullptr;
@@ -175,15 +224,17 @@ void WgcCapture::Core::ReleaseLocked()
 	crop_y = 0;
 	last_written = -1;
 	last_copy_tick = 0;
+	InvalidatePublishedLocked();
 }
 
-void WgcCapture::Core::DetachAndReleaseDevice()
+void WgcCapture::Core::DetachDeviceLocked(bool clear_retired)
 {
 	// Phase 1 (COM / D3D11 device): stop event delivery so no worker can touch the D3D11
 	// context any more, pause the WGC session, then release our D3D11 references. The frame
 	// pool keeps its own reference to the device until the session is closed in Stop().
 	stopped = true;
 	running.store(false, std::memory_order_release);
+	published.store(0, std::memory_order_release);
 	if (frame_handler_attached) {
 		try {
 			pool.FrameArrived(frame_token);
@@ -195,6 +246,13 @@ void WgcCapture::Core::DetachAndReleaseDevice()
 		slot.Reset();
 	for (auto &handle : shared_handles)
 		handle.store(nullptr, std::memory_order_release);
+	if (clear_retired) {
+		std::deque<RetiredSlots> to_release;
+		{
+			std::lock_guard<std::mutex> lock(retired_mutex);
+			to_release.swap(retired);
+		}
+	}
 	context.Reset();
 	multithread.Reset();
 	device.Reset();
@@ -202,6 +260,13 @@ void WgcCapture::Core::DetachAndReleaseDevice()
 	drawing_slot.store(-1, std::memory_order_release);
 	last_written = -1;
 	last_copy_tick = 0;
+}
+
+void WgcCapture::Core::DetachAndReleaseDevice()
+{
+	// Public teardown path (guarded by `mutex`): the source/session is being destroyed, so
+	// retired generations can be cleared together with the device.
+	DetachDeviceLocked(true);
 }
 
 void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sender)
@@ -286,6 +351,8 @@ void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sen
 	last_written = chosen;
 	last_copy_tick = now;
 	latest_slot.store(chosen, std::memory_order_release);
+	const uint64_t gen = generation.load(std::memory_order_relaxed);
+	published.store((gen << 4) | (static_cast<uint64_t>(chosen) + 1), std::memory_order_release);
 	sequence.fetch_add(1, std::memory_order_release);
 }
 
@@ -304,10 +371,9 @@ bool WgcCapture::Core::Start(const std::shared_ptr<Core> &self, HWND hwnd, uint3
 		if (!stopped)
 			return true;
 
-		sequence.store(0, std::memory_order_release);
-		observed_sequence.store(0, std::memory_order_release);
-		latest_slot.store(-1, std::memory_order_release);
-		drawing_slot.store(-1, std::memory_order_release);
+		// Monotonic sequence + generation: the consumer sees a Reset on restart and the
+		// first published frame of the new slot set carries the new generation.
+		InvalidatePublishedLocked();
 		last_written = -1;
 		last_copy_tick = 0;
 
@@ -455,18 +521,29 @@ bool WgcCapture::Core::Resize(const std::shared_ptr<Core> &self, uint32_t w, uin
 		session = new_session;
 		crop_x = crop.x;
 		crop_y = crop.y;
+
+		// Retire the previous slot set instead of releasing it immediately: the OBS graphics
+		// thread may still be drawing a texture opened from the old shared handle without
+		// taking `mutex`. Old generations are freed in AcknowledgeGeneration() once the
+		// consumer has switched to the new generation (or in teardown).
+		const uint64_t acked = consumer_acked_generation.load(std::memory_order_acquire);
+		{
+			std::lock_guard<std::mutex> rlock(retired_mutex);
+			while (!retired.empty() && retired.front().generation <= acked)
+				retired.pop_front();
+		}
+		ArchiveActiveSlotsLocked();
 		for (uint32_t i = 0; i < kSlotCount; ++i) {
 			slots[i] = new_slots[i];
 			shared_handles[i].store(new_handles[i], std::memory_order_release);
 		}
 		width.store(w, std::memory_order_release);
 		height.store(h, std::memory_order_release);
-		latest_slot.store(-1, std::memory_order_release);
-		drawing_slot.store(-1, std::memory_order_release);
 		last_written = -1;
 		last_copy_tick = 0;
-		// Wake the consumer so it notices that the old textures are gone.
-		sequence.fetch_add(1, std::memory_order_release);
+		// Invalidate the old publication, bump generation and wake the consumer so it drops
+		// its old OBS textures before the first new-generation frame is published.
+		InvalidatePublishedLocked();
 		return true;
 	} catch (...) {
 		return false;
@@ -552,20 +629,46 @@ bool WgcCapture::IsEnabled() const
 	return core_ && core_->enabled.load(std::memory_order_relaxed);
 }
 
-bool WgcCapture::AcquireLatest(uint32_t &slot, uint64_t &sequence)
+WgcCapture::AcquireResult WgcCapture::AcquireLatest(uint32_t &slot, uint64_t &sequence, uint64_t &generation)
 {
 	if (!core_)
-		return false;
+		return AcquireResult::NoChange;
 	const uint64_t seq = core_->sequence.load(std::memory_order_acquire);
 	if (seq == core_->observed_sequence.load(std::memory_order_relaxed))
-		return false;
+		return AcquireResult::NoChange;
 	core_->observed_sequence.store(seq, std::memory_order_relaxed);
-	const int latest = core_->latest_slot.load(std::memory_order_acquire);
-	if (latest < 0 || latest >= static_cast<int>(kSlotCount))
-		return false;
-	slot = static_cast<uint32_t>(latest);
+	const uint64_t pub = core_->published.load(std::memory_order_acquire);
+	if (pub == 0) {
+		generation = core_->generation.load(std::memory_order_acquire);
+		return AcquireResult::Reset;
+	}
+	const uint64_t slot_bits = pub & 0xFull;
+	const uint32_t published_slot = slot_bits == 0 ? kSlotCount : static_cast<uint32_t>(slot_bits - 1);
+	if (published_slot >= kSlotCount) {
+		generation = core_->generation.load(std::memory_order_acquire);
+		return AcquireResult::Reset;
+	}
+	slot = published_slot;
 	sequence = seq;
-	return true;
+	generation = pub >> 4;
+	return AcquireResult::NewFrame;
+}
+
+void WgcCapture::AcknowledgeGeneration(uint64_t generation)
+{
+	if (!core_)
+		return;
+	core_->consumer_acked_generation.fetch_max(generation, std::memory_order_acq_rel);
+	std::deque<Core::RetiredSlots> expired;
+	{
+		std::lock_guard<std::mutex> lock(core_->retired_mutex);
+		while (!core_->retired.empty() && core_->retired.front().generation <= generation) {
+			expired.push_back(std::move(core_->retired.front()));
+			core_->retired.pop_front();
+		}
+	}
+	// `expired` is destroyed here, on the consumer thread, after it has already destroyed
+	// its OBS textures for the old handles.
 }
 
 HANDLE WgcCapture::SlotSharedHandle(uint32_t slot) const

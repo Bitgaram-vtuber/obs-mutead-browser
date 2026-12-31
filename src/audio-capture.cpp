@@ -253,13 +253,23 @@ void AudioCapture::Impl::ThreadMain(uint32_t process_id, Callback cb)
 						right[i] = static_cast<float>(pcm[i * 2 + 1]) / 32768.0f;
 					}
 				}
+				// Keep the OBS timestamp anchored to the real clock. Accumulating
+				// `+= duration` alone drifts permanently after pauses/underruns, so every
+				// packet is compared with `now - duration` and resynced when more than
+				// 100 ms off.
+				const uint64_t now = os_gettime_ns();
+				const uint64_t duration = static_cast<uint64_t>(frames) * 1000000000ull / kSampleRate;
+				const uint64_t expected = now > duration ? now - duration : 0;
 				if (next_timestamp == 0) {
-					const uint64_t now = os_gettime_ns();
-					const uint64_t duration = static_cast<uint64_t>(frames) * 1000000000ull / kSampleRate;
-					next_timestamp = now > duration ? now - duration : 0;
+					next_timestamp = expected;
+				} else {
+					const uint64_t diff = next_timestamp > expected ? next_timestamp - expected
+										       : expected - next_timestamp;
+					if (diff > 100000000ull)
+						next_timestamp = expected;
 				}
 				cb(left.data(), right.data(), frames, next_timestamp);
-				next_timestamp += static_cast<uint64_t>(frames) * 1000000000ull / kSampleRate;
+				next_timestamp += duration;
 			}
 			capture->ReleaseBuffer(frames);
 		}

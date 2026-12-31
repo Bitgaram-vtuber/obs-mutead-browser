@@ -464,6 +464,33 @@ mod tests {
     }
 
     #[test]
+    fn cosmetic_cache_key_normalizes_host_and_path() {
+        use crate::engine::cosmetic_cache_key;
+        assert_eq!(
+            cosmetic_cache_key("https://Example.COM/a/b?x=1#frag").as_deref(),
+            Some("example.com/a/b")
+        );
+        assert_eq!(
+            cosmetic_cache_key("https://example.com/?q=1").as_deref(),
+            Some("example.com/")
+        );
+        assert_eq!(
+            cosmetic_cache_key("https://example.com?q=1#f").as_deref(),
+            Some("example.com/")
+        );
+        assert_ne!(
+            cosmetic_cache_key("https://example.com/a"),
+            cosmetic_cache_key("https://example.com/b")
+        );
+        // Same host+path with different query/fragment shares one cache entry.
+        assert_eq!(
+            cosmetic_cache_key("https://example.com/a?x=1"),
+            cosmetic_cache_key("https://example.com/a#y")
+        );
+        assert_eq!(cosmetic_cache_key("about:blank"), None);
+    }
+
+    #[test]
     fn whitelist_matching_handles_mixed_case() {
         let list = vec!["example.com".to_string()];
         assert!(is_host_whitelisted("WWW.Example.COM.", &list));
@@ -490,5 +517,12 @@ mod tests {
         // The hook must not touch network payloads or playback.
         assert!(!scripts::REALTIME_HOOK_JS.contains(".send("));
         assert!(!scripts::REALTIME_HOOK_JS.contains("fetch("));
+        // EventSource.close() must wrap the native close and release immediately, and its
+        // error handler must only release when readyState is CLOSED.
+        assert!(scripts::REALTIME_HOOK_JS.contains("nativeClose"));
+        assert!(scripts::REALTIME_HOOK_JS.contains("instance.close = function"));
+        assert!(scripts::REALTIME_HOOK_JS.contains("Native.CLOSED"));
+        assert!(scripts::REALTIME_HOOK_JS.contains("wrap('EventSource'"));
+        assert!(scripts::REALTIME_HOOK_JS.contains(", true)"));
     }
 }

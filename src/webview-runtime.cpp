@@ -178,6 +178,25 @@ struct PendingMouseEvent {
 	uint32_t click_count = 0;
 };
 
+// Every WebView2 event registration is tracked so CloseController()/teardown can remove
+// the handlers before the COM interfaces are released.
+enum class EventKind : uint8_t {
+	WebResourceRequested,
+	NewWindowRequested,
+	PermissionRequested,
+	ProcessFailed,
+	WebMessageReceived,
+	NavigationStarting,
+	NavigationCompleted,
+	DOMContentLoaded,
+	IsDocumentPlayingAudioChanged,
+};
+
+struct EventTokenEntry {
+	EventKind kind = EventKind::WebResourceRequested;
+	EventRegistrationToken token{};
+};
+
 struct Session {
 	uint64_t id = 0;
 	std::shared_ptr<SessionShared> shared;
@@ -240,9 +259,11 @@ struct Session {
 	ComPtr<ICoreWebView2Controller> controller;
 	ComPtr<ICoreWebView2Controller2> controller2;
 	ComPtr<ICoreWebView2> webview;
+	ComPtr<ICoreWebView2_2> webview2;
 	ComPtr<ICoreWebView2_3> webview3;
 	ComPtr<ICoreWebView2_8> webview8;
 	ComPtr<ICoreWebView2_19> webview19;
+	std::vector<EventTokenEntry> event_tokens;
 
 	bool controller_ready = false;
 	bool suspending = false;
@@ -617,6 +638,7 @@ struct WebViewRuntime::Impl {
 	void ApplySettings(Session *session);
 	void ApplyBackgroundColor(Session *session);
 	void RegisterEventHandlers(Session *session);
+	void RemoveEventHandlers(Session *session);
 	void OnWebResourceRequested(uint64_t id, ICoreWebView2WebResourceRequestedEventArgs *args);
 	void OnNewWindowRequested(uint64_t id, ICoreWebView2NewWindowRequestedEventArgs *args);
 	void OnProcessFailed(uint64_t id, ICoreWebView2ProcessFailedEventArgs *args);
@@ -950,12 +972,15 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	// (3) Controller / Composition.
 	session.controller_ready = false;
 	session.suspending = false;
+	RemoveEventHandlers(&session);
 	if (session.composition)
 		session.composition->put_RootVisualTarget(nullptr);
 	if (session.controller)
 		session.controller->Close();
+	session.webview19.Reset();
 	session.webview8.Reset();
 	session.webview3.Reset();
+	session.webview2.Reset();
 	session.webview.Reset();
 	session.controller2.Reset();
 	session.controller.Reset();
@@ -1166,6 +1191,7 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 	session->mouse_left_down = false;
 	session->mouse_middle_down = false;
 	session->mouse_right_down = false;
+	RemoveEventHandlers(session);
 	if (session->composition)
 		session->composition->put_RootVisualTarget(nullptr);
 	if (session->controller)
@@ -1173,6 +1199,7 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 	session->webview19.Reset();
 	session->webview8.Reset();
 	session->webview3.Reset();
+	session->webview2.Reset();
 	session->webview.Reset();
 	session->controller2.Reset();
 	session->controller.Reset();
@@ -1250,96 +1277,135 @@ void WebViewRuntime::Impl::ApplySettings(Session *session)
 void WebViewRuntime::Impl::RegisterEventHandlers(Session *session)
 {
 	ICoreWebView2 *webview = session->webview.Get();
+	if (!webview)
+		return;
 	const uint64_t id = session->id;
-	EventRegistrationToken token{};
+	session->event_tokens.clear();
+	auto remember = [session](EventKind kind, EventRegistrationToken token) {
+		session->event_tokens.push_back(EventTokenEntry{kind, token});
+	};
 
 	// Network-stage ad blocking only (WebResourceRequested), never page-script rewriting.
 	webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-	webview->add_WebResourceRequested(
-		Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-			[this, id](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *args) -> HRESULT {
-				OnWebResourceRequested(id, args);
-				return S_OK;
-			})
-			.Get(),
-		&token);
-
-	webview->add_NewWindowRequested(
-		Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-			[this, id](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
-				OnNewWindowRequested(id, args);
-				return S_OK;
-			})
-			.Get(),
-		&token);
-
-	webview->add_PermissionRequested(
-		Callback<ICoreWebView2PermissionRequestedEventHandler>(
-			[](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args) -> HRESULT {
-				if (args)
-					args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-				return S_OK;
-			})
-			.Get(),
-		&token);
-
-	webview->add_ProcessFailed(
-		Callback<ICoreWebView2ProcessFailedEventHandler>(
-			[this, id](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *args) -> HRESULT {
-				OnProcessFailed(id, args);
-				return S_OK;
-			})
-			.Get(),
-		&token);
-
-	webview->add_WebMessageReceived(
-		Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-			[this, id](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
-				OnWebMessageReceived(id, args);
-				return S_OK;
-			})
-			.Get(),
-		&token);
-
-	webview->add_NavigationStarting(
-		Callback<ICoreWebView2NavigationStartingEventHandler>(
-			[this, id](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
-				OnNavigationStarting(id, args);
-				return S_OK;
-			})
-			.Get(),
-		&token);
-
-	webview->add_NavigationCompleted(
-		Callback<ICoreWebView2NavigationCompletedEventHandler>(
-			[this, id](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
-				OnNavigationCompleted(id, args);
-				return S_OK;
-			})
-			.Get(),
-		&token);
+	{
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview->add_WebResourceRequested(
+			    Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+				    [this, id](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *args)
+					    -> HRESULT {
+					    OnWebResourceRequested(id, args);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::WebResourceRequested, token);
+	}
+	{
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview->add_NewWindowRequested(
+			    Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+				    [this, id](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args)
+					    -> HRESULT {
+					    OnNewWindowRequested(id, args);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::NewWindowRequested, token);
+	}
+	{
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview->add_PermissionRequested(
+			    Callback<ICoreWebView2PermissionRequestedEventHandler>(
+				    [](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args)
+					    -> HRESULT {
+					    if (args)
+						    args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::PermissionRequested, token);
+	}
+	{
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview->add_ProcessFailed(
+			    Callback<ICoreWebView2ProcessFailedEventHandler>(
+				    [this, id](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *args)
+					    -> HRESULT {
+					    OnProcessFailed(id, args);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::ProcessFailed, token);
+	}
+	{
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview->add_WebMessageReceived(
+			    Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+				    [this, id](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args)
+					    -> HRESULT {
+					    OnWebMessageReceived(id, args);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::WebMessageReceived, token);
+	}
+	{
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview->add_NavigationStarting(
+			    Callback<ICoreWebView2NavigationStartingEventHandler>(
+				    [this, id](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args)
+					    -> HRESULT {
+					    OnNavigationStarting(id, args);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::NavigationStarting, token);
+	}
+	{
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview->add_NavigationCompleted(
+			    Callback<ICoreWebView2NavigationCompletedEventHandler>(
+				    [this, id](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args)
+					    -> HRESULT {
+					    OnNavigationCompleted(id, args);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::NavigationCompleted, token);
+	}
 
 	ComPtr<ICoreWebView2_2> webview2;
-	if (SUCCEEDED(webview->QueryInterface(IID_PPV_ARGS(webview2.GetAddressOf())))) {
-		webview2->add_DOMContentLoaded(
-			Callback<ICoreWebView2DOMContentLoadedEventHandler>(
-				[this, id](ICoreWebView2 *, ICoreWebView2DOMContentLoadedEventArgs *) -> HRESULT {
-					InjectPageCss(id);
-					return S_OK;
-				})
-				.Get(),
-			&token);
+	if (SUCCEEDED(webview->QueryInterface(IID_PPV_ARGS(webview2.GetAddressOf()))) && webview2) {
+		session->webview2 = webview2;
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview2->add_DOMContentLoaded(
+			    Callback<ICoreWebView2DOMContentLoadedEventHandler>(
+				    [this, id](ICoreWebView2 *, ICoreWebView2DOMContentLoadedEventArgs *) -> HRESULT {
+					    InjectPageCss(id);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::DOMContentLoaded, token);
 	}
 
 	if (session->webview8) {
-		session->webview8->add_IsDocumentPlayingAudioChanged(
-			Callback<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
-				[this, id](ICoreWebView2 *, IUnknown *) -> HRESULT {
-					OnAudioPlayingChanged(id);
-					return S_OK;
-				})
-				.Get(),
-			&token);
+		EventRegistrationToken token{};
+		if (SUCCEEDED(session->webview8->add_IsDocumentPlayingAudioChanged(
+			    Callback<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
+				    [this, id](ICoreWebView2 *, IUnknown *) -> HRESULT {
+					    OnAudioPlayingChanged(id);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::IsDocumentPlayingAudioChanged, token);
 	}
 
 	// Read-only realtime counter hook, injected before any page script runs.
@@ -1355,6 +1421,55 @@ void WebViewRuntime::Impl::RegisterEventHandlers(Session *session)
 				})
 				.Get());
 	}
+}
+
+void WebViewRuntime::Impl::RemoveEventHandlers(Session *session)
+{
+	if (!session)
+		return;
+	// Remove in reverse registration order before the controller/interfaces are released.
+	for (auto it = session->event_tokens.rbegin(); it != session->event_tokens.rend(); ++it) {
+		const EventRegistrationToken token = it->token;
+		switch (it->kind) {
+		case EventKind::WebResourceRequested:
+			if (session->webview)
+				session->webview->remove_WebResourceRequested(token);
+			break;
+		case EventKind::NewWindowRequested:
+			if (session->webview)
+				session->webview->remove_NewWindowRequested(token);
+			break;
+		case EventKind::PermissionRequested:
+			if (session->webview)
+				session->webview->remove_PermissionRequested(token);
+			break;
+		case EventKind::ProcessFailed:
+			if (session->webview)
+				session->webview->remove_ProcessFailed(token);
+			break;
+		case EventKind::WebMessageReceived:
+			if (session->webview)
+				session->webview->remove_WebMessageReceived(token);
+			break;
+		case EventKind::NavigationStarting:
+			if (session->webview)
+				session->webview->remove_NavigationStarting(token);
+			break;
+		case EventKind::NavigationCompleted:
+			if (session->webview)
+				session->webview->remove_NavigationCompleted(token);
+			break;
+		case EventKind::DOMContentLoaded:
+			if (session->webview2)
+				session->webview2->remove_DOMContentLoaded(token);
+			break;
+		case EventKind::IsDocumentPlayingAudioChanged:
+			if (session->webview8)
+				session->webview8->remove_IsDocumentPlayingAudioChanged(token);
+			break;
+		}
+	}
+	session->event_tokens.clear();
 }
 
 void WebViewRuntime::Impl::OnWebResourceRequested(uint64_t id, ICoreWebView2WebResourceRequestedEventArgs *args)
@@ -1390,6 +1505,15 @@ void WebViewRuntime::Impl::OnWebResourceRequested(uint64_t id, ICoreWebView2WebR
 			method_text = method_holder.c_str();
 	}
 
+	// Origin note: this handler stays synchronous with no deferral. `current_url` is the
+	// top-level document URL and is used as the source URL for subresources, including
+	// iframe subresources. The request's Referer header is not used to derive an iframe
+	// origin: it can be omitted or altered by page policy (referrerPolicy / no-referrer),
+	// is absent on many requests, and looking it up via ICoreWebView2HttpRequestHeaders
+	// would add COM/UTF-8 work to every request on the UI thread. The resulting limitation
+	// (cross-origin iframe subresources are evaluated against the top-level page origin,
+	// while whitelisted document/iframe navigations are still matched by target URL) is
+	// documented in ARCHITECTURE.md.
 	if (!FilterService::Instance().ffi().CheckRequest(url, session->current_url, type, method_text))
 		return;
 
@@ -1482,26 +1606,35 @@ void WebViewRuntime::Impl::UpdateBrowserProcessId()
 
 void WebViewRuntime::Impl::RecomputeAudioOwner(EnvSlot &slot)
 {
-	// Exactly one source per WebView2 environment outputs audio. Prefer a source that is
-	// actually playing audio (most recently started wins); otherwise keep the lowest
-	// session id so audio is ready as soon as any page in the environment starts playing.
+	// Exactly one source per WebView2 environment outputs audio. The current owner is
+	// sticky while it is still playing audio (a brief notification sound from another
+	// source must not steal the output). Only when the owner stops playing, closes or
+	// disappears do we pick another playing source (most recent start first) or fall back
+	// to the lowest active session id so audio is ready as soon as any page starts playing.
 	uint64_t owner = 0;
 	uint64_t owner_since = 0;
 	uint64_t fallback = 0;
+	bool keep_owner = false;
 	for (auto &entry : sessions) {
 		Session *session = entry.second.get();
 		if (!session || !session->shared || session->env_key != slot.key || !session->controller_ready)
 			continue;
 		if (fallback == 0 || session->id < fallback)
 			fallback = session->id;
-		if (session->shared->audio_playing.load(std::memory_order_relaxed)) {
+		if (session->id == slot.audio_owner &&
+		    session->shared->audio_playing.load(std::memory_order_relaxed)) {
+			keep_owner = true;
+		}
+		if (!keep_owner && session->shared->audio_playing.load(std::memory_order_relaxed)) {
 			if (owner == 0 || session->audio_playing_since > owner_since) {
 				owner = session->id;
 				owner_since = session->audio_playing_since;
 			}
 		}
 	}
-	if (owner == 0)
+	if (keep_owner)
+		owner = slot.audio_owner;
+	else if (owner == 0)
 		owner = fallback;
 	if (owner != slot.audio_owner) {
 		slot.audio_owner = owner;
@@ -2742,15 +2875,19 @@ void WebViewRuntime::SendKey(uint64_t session_id, const KeyInput &key, bool key_
 			session->last_backspace_tick = GetTickCount64();
 		if (!key_up) {
 			bool repeat = false;
-			for (const KeyInput &pressed : session->pressed_keys) {
-				if ((vk != 0 && (pressed.native_vkey & 0xFFu) == vk) ||
-				    (vk == 0 && !key.text.empty() && pressed.text == key.text)) {
-					repeat = true;
-					break;
+			// Non-ASCII text (e.g. Korean IME commits) is delivered via Input.insertText and
+			// ignored on key_up, so it must never be tracked in pressed_keys.
+			if (!HasNonAscii(key.text)) {
+				for (const KeyInput &pressed : session->pressed_keys) {
+					if ((vk != 0 && (pressed.native_vkey & 0xFFu) == vk) ||
+					    (vk == 0 && !key.text.empty() && pressed.text == key.text)) {
+						repeat = true;
+						break;
+					}
 				}
+				if (!repeat)
+					session->pressed_keys.push_back(key);
 			}
-			if (!repeat)
-				session->pressed_keys.push_back(key);
 			impl_->DispatchKeyDown(session, key, repeat);
 			return;
 		}
