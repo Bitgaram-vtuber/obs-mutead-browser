@@ -23,9 +23,12 @@
 
 [한국어](README.md) | **English**
 
-> **🌍 Welcome — built with streamers everywhere in mind!**
-> MuteAd comes with a **full English UI (`en-US`)**, **EasyList & EasyPrivacy** enabled by default, and support for your own custom filter URLs.
-> 한국어로 편하게 읽고 싶으신가요? 여기로 오세요: **[README.md 보기 →](README.md)**
+> [!NOTE]
+> ### 🌍 Welcome — built with streamers everywhere in mind!
+> I'm a Korean developer, so the main repository page starts in Korean (thanks for understanding!).
+> Inside the plugin, you get a **full English UI (`en-US`)**, **EasyList & EasyPrivacy** enabled by default, and support for your own custom filter URLs.
+>
+> **→ [한국어 안내 문서 보기 (README.md)](README.md)**
 
 [Why I built it](#-why-i-built-it) · [Comparison](#-how-it-compares) · [Features](#-feature-walkthrough) · [Honest dev notes](#-honest-developer-notes--things-i-couldnt-magically-fix) · [Install](#-how-to-install-beginner-friendly) · [FAQ](#-faq) · [Sources, Licenses & Thanks](#-sources-licenses--heartfelt-thanks)
 
