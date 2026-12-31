@@ -79,7 +79,7 @@ private:
 	FilterFfi ffi_;
 	mutable std::mutex settings_m_;
 	GlobalFilterSettings settings_;
-	std::mutex engine_m_;
+	mutable std::mutex engine_m_;
 	std::mutex wake_m_;
 	std::condition_variable wake_cv_;
 	bool wake_flag_ = false;
