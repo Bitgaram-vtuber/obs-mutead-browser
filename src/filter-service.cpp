@@ -5,6 +5,7 @@
 #include "util.hpp"
 
 #include <obs-data.h>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <chrono>
@@ -232,6 +233,52 @@ std::string FilterService::ConfigPath() const
 	return result;
 }
 
+std::string FilterService::ConfigDir() const
+{
+	char *dir = obs_module_config_path("");
+	if (dir) {
+		std::string result(dir);
+		bfree(dir);
+		while (result.size() > 1 && (result.back() == '/' || result.back() == '\\'))
+			result.pop_back();
+		if (!result.empty())
+			return result;
+	}
+	// Fallback: derive the parent directory from the full config path.
+	const std::string full = ConfigPath();
+	const size_t slash = full.find_last_of("/\\");
+	if (slash == std::string::npos || slash == 0)
+		return {};
+	return full.substr(0, slash);
+}
+
+void FilterService::LogConfigDirFailureOnce(const std::string &dir) const
+{
+	if (config_dir_failure_logged_)
+		return;
+	config_dir_failure_logged_ = true;
+	Log(LOG_WARNING, "필터 설정 디렉터리를 만들지 못했습니다: %s",
+	    dir.empty() ? "(경로 확인 실패)" : dir.c_str());
+}
+
+bool FilterService::EnsureConfigDirectory() const
+{
+	const std::string dir = ConfigDir();
+	if (dir.empty()) {
+		LogConfigDirFailureOnce(dir);
+		return false;
+	}
+	// os_mkdirs creates intermediate directories recursively; verify with Win32 instead of
+	// relying on its return convention so an already-existing folder is always accepted.
+	os_mkdirs(dir.c_str());
+	const DWORD attrs = GetFileAttributesA(dir.c_str());
+	if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+		LogConfigDirFailureOnce(dir);
+		return false;
+	}
+	return true;
+}
+
 std::wstring FilterService::CachePath(const std::string &key) const
 {
 	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
@@ -280,6 +327,8 @@ void FilterService::SaveSettingsLocked() const
 {
 	const std::string path = ConfigPath();
 	if (path.empty())
+		return;
+	if (!EnsureConfigDirectory())
 		return;
 	obs_data_t *data = obs_data_create();
 	obs_data_set_string(data, "variant", settings_.variant.c_str());

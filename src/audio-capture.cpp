@@ -25,13 +25,17 @@ using Microsoft::WRL::Make;
 using Microsoft::WRL::RuntimeClass;
 using Microsoft::WRL::RuntimeClassFlags;
 using Microsoft::WRL::ClassicCom;
+using Microsoft::WRL::FtmBase;
 
 constexpr wchar_t kAudioThreadName[] = L"MuteAdAudio";
 
 // Completion handler for ActivateAudioInterfaceAsync. The capture thread waits on `completed`
 // and reads the result only after the event is set, so no lock is needed for the handoff.
+// FtmBase supplies IAgileObject/IMarshal (free-threaded marshaler); without it
+// ActivateAudioInterfaceAsync fails with E_ILLEGAL_METHOD_CALL (0x8000000E).
 class ActivationHandler
-	: public RuntimeClass<RuntimeClassFlags<ClassicCom>, IActivateAudioInterfaceCompletionHandler> {
+	: public RuntimeClass<RuntimeClassFlags<ClassicCom>, FtmBase,
+			      IActivateAudioInterfaceCompletionHandler> {
 public:
 	ActivationHandler() : completed_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
 	~ActivationHandler() override
@@ -79,6 +83,15 @@ struct AudioCapture::Impl {
 	std::atomic<bool> finished{true};
 	Callback callback;
 
+	// Activation-failure log throttle (keyed by browser PID): log the first failure and
+	// then only on an exponential backoff (30s -> 60s -> 120s -> 300s cap) instead of
+	// spamming every retry.
+	std::mutex log_mutex;
+	uint32_t failed_pid = 0;
+	uint64_t last_failure_log_tick = 0;
+	uint32_t suppressed_failures = 0;
+	uint32_t failure_log_streak = 0;
+
 	Impl() { stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr); }
 	~Impl()
 	{
@@ -89,7 +102,55 @@ struct AudioCapture::Impl {
 	}
 
 	void ThreadMain(uint32_t process_id, Callback cb);
+	void LogActivationFailure(uint32_t process_id, HRESULT hr);
 };
+
+void AudioCapture::Impl::LogActivationFailure(uint32_t process_id, HRESULT hr)
+{
+	const uint64_t now = GetTickCount64();
+	bool should_log = false;
+	uint32_t suppressed = 0;
+	uint64_t next_backoff_s = 0;
+	{
+		std::lock_guard<std::mutex> lock(log_mutex);
+		if (failed_pid != process_id) {
+			failed_pid = process_id;
+			last_failure_log_tick = 0;
+			suppressed_failures = 0;
+			failure_log_streak = 0;
+		}
+		if (last_failure_log_tick == 0) {
+			should_log = true;
+			last_failure_log_tick = now;
+			failure_log_streak = 1;
+		} else {
+			const uint64_t backoff_ms =
+				30000ull << std::min<uint32_t>(failure_log_streak - 1, 4); // 30s..480s
+			if (now - last_failure_log_tick >= backoff_ms) {
+				should_log = true;
+				suppressed = suppressed_failures;
+				suppressed_failures = 0;
+				last_failure_log_tick = now;
+				failure_log_streak += 1;
+				next_backoff_s =
+					std::min<uint64_t>(480ull, 30ull << std::min<uint32_t>(failure_log_streak - 1, 4));
+			} else {
+				++suppressed_failures;
+			}
+		}
+	}
+	if (!should_log)
+		return;
+	if (suppressed > 0) {
+		Log(LOG_WARNING,
+		    "MuteAd 오디오: 프로세스 루프백 활성화 실패 (%s, PID=%u, 그동안 %u회 추가 실패, 다음 로그까지 최대 %llu초)",
+		    HrString(hr).c_str(), process_id, suppressed, static_cast<unsigned long long>(next_backoff_s));
+	} else {
+		Log(LOG_WARNING,
+		    "MuteAd 오디오: 프로세스 루프백 활성화 실패 (%s, PID=%u, 이후 동일 PID 실패 로그는 백오프로 제한)",
+		    HrString(hr).c_str(), process_id);
+	}
+}
 
 void AudioCapture::Impl::ThreadMain(uint32_t process_id, Callback cb)
 {
@@ -145,7 +206,7 @@ void AudioCapture::Impl::ThreadMain(uint32_t process_id, Callback cb)
 	HRESULT hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient),
 						 &activate_params, handler.Get(), &operation);
 	if (FAILED(hr)) {
-		Log(LOG_WARNING, "MuteAd 오디오: 프로세스 루프백 활성화 실패 (%s)", HrString(hr).c_str());
+		LogActivationFailure(process_id, hr);
 		cleanup();
 		return;
 	}
@@ -165,7 +226,7 @@ void AudioCapture::Impl::ThreadMain(uint32_t process_id, Callback cb)
 	client = handler->Client();
 	handler.Reset();
 	if (FAILED(hr) || !client) {
-		Log(LOG_WARNING, "MuteAd 오디오: 프로세스 루프백 활성화 결과 오류 (%s)", HrString(hr).c_str());
+		LogActivationFailure(process_id, hr);
 		cleanup();
 		return;
 	}
@@ -215,6 +276,14 @@ void AudioCapture::Impl::ThreadMain(uint32_t process_id, Callback cb)
 	}
 	started = true;
 	running.store(true, std::memory_order_release);
+	{
+		std::lock_guard<std::mutex> lock(log_mutex);
+		if (failed_pid == process_id) {
+			last_failure_log_tick = 0;
+			suppressed_failures = 0;
+			failure_log_streak = 0;
+		}
+	}
 
 	// 3) Pump packets until Stop().
 	std::vector<float> left;

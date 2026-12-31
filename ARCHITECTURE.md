@@ -26,7 +26,7 @@ MuteAd는 Windows x64용 **OBS Studio 33.x 네이티브 브라우저 소스 플�
          — %LocalAppData%\MuteAd\WebView2-isolated-<profile>
          → 별도 브라우저/Audio Service 프로세스 · 독립 OBS 믹서 볼륨 · 별도 로그인
 
-  세션(소스)마다: 오프스크린 host HWND + DirectComposition visual +
+  세션(소스)마다: 화면 밖으로 숨기지 않은(primary monitor 0,0) host HWND + DirectComposition visual +
                  ICoreWebView2CompositionController
   트랙 A: OBS 기본 Interact 입력 (mouse_* · key_click · focus) → CDP / SendMouseInput
   트랙 B: 네이티브 Win32 팝업 창 (한글/CJK IME)
@@ -107,9 +107,13 @@ MuteAd는 Windows x64용 **OBS Studio 33.x 네이티브 브라우저 소스 플�
 
 호스트 창과 투명도:
 
-- 호스트 창은 `WS_POPUP` + `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP`로
-  만들어 화면 밖에 두고 `SW_SHOWNOACTIVATE`로 보여 줍니다. **컴포지션 컨트롤러만** 캡처하며
-  `PrintWindow`/BitBlt/GDI 화면 캡처는 어디에도 쓰지 않습니다.
+- 호스트 창은 주 모니터 `(0, 0)`에 `WS_POPUP` + `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
+  WS_EX_TRANSPARENT | WS_EX_LAYERED`로 만들고 `SetLayeredWindowAttributes(host, 0, 1, LWA_ALPHA)`
+  (알파 1/255: 눈에는 보이지 않지만 DWM 합성은 유지)와 `SW_SHOWNOACTIVATE`를 사용합니다.
+  `WS_EX_NOREDIRECTIONBITMAP`과 화면 밖 `(-32000, -32000)` 배치는 Windows 11 / Intel Iris Xe에서
+  WGC가 검은 프레임만 주는 문제가 있어 사용하지 않습니다. 창 크기는 `GetDpiForWindow` 기준으로
+  보정해 125%/150% DPI에서도 물리 픽셀 크기가 `target_w`/`target_h`보다 작아지지 않게 합니다.
+  **컴포지션 컨트롤러만** 캡처하며 `PrintWindow`/BitBlt/GDI 화면 캡처는 어디에도 쓰지 않습니다.
 - 소스의 `투명 배경` 옵션이 켜져 있으면 `DefaultBackgroundColor`를 완전 투명(alpha 0)으로
   설정합니다.
 

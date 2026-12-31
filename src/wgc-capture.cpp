@@ -141,6 +141,8 @@ struct WgcCapture::Core {
 	wgc::GraphicsCaptureSession session{nullptr};
 	winrt::event_token frame_token{};
 	bool frame_handler_attached = false;
+	bool first_frame_logged = false;
+	bool frame_size_warned = false;
 
 	void ConfigureSession(const wgc::GraphicsCaptureSession &target);
 	void ReleaseLocked();
@@ -296,11 +298,30 @@ void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sen
 	std::lock_guard<std::mutex> lock(mutex);
 	if (stopped || !context || !enabled.load(std::memory_order_relaxed))
 		return;
+	if (!first_frame_logged) {
+		first_frame_logged = true;
+		Log(LOG_INFO, "WGC: 첫 프레임 수신 (%ux%u)", frame_w, frame_h);
+	}
 	const uint32_t target_w = width.load(std::memory_order_relaxed);
 	const uint32_t target_h = height.load(std::memory_order_relaxed);
-	if (frame_w < static_cast<uint32_t>(crop_x) + target_w ||
-	    frame_h < static_cast<uint32_t>(crop_y) + target_h)
+	if (target_w == 0 || target_h == 0)
 		return;
+	const uint32_t origin_x = static_cast<uint32_t>(std::max(0, crop_x));
+	const uint32_t origin_y = static_cast<uint32_t>(std::max(0, crop_y));
+	const uint32_t copy_w =
+		frame_w > origin_x ? std::min(target_w, frame_w - origin_x) : 0;
+	const uint32_t copy_h =
+		frame_h > origin_y ? std::min(target_h, frame_h - origin_y) : 0;
+	if (copy_w < target_w || copy_h < target_h) {
+		if (!frame_size_warned) {
+			frame_size_warned = true;
+			Log(LOG_WARNING,
+			    "MuteAd WGC: 프레임 크기가 대상보다 작습니다 (frame=%ux%u, crop=(%d,%d), target=%ux%u, copy=%ux%u) — 가능한 영역만 클램프하여 복사합니다",
+			    frame_w, frame_h, crop_x, crop_y, target_w, target_h, copy_w, copy_h);
+		}
+		if (copy_w == 0 || copy_h == 0)
+			return;
+	}
 
 	// FPS limit: skip the GPU copy entirely (dirty-frame friendly).
 	const uint64_t now = GetTickCount64();
@@ -335,15 +356,15 @@ void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sen
 	if (chosen < 0 || !slots[chosen])
 		return;
 
-	if (crop_x == 0 && crop_y == 0 && frame_w == target_w && frame_h == target_h) {
+	if (origin_x == 0 && origin_y == 0 && frame_w == target_w && frame_h == target_h) {
 		context->CopyResource(slots[chosen].Get(), source.get());
 	} else {
 		D3D11_BOX box{};
-		box.left = static_cast<UINT>(crop_x);
-		box.top = static_cast<UINT>(crop_y);
+		box.left = static_cast<UINT>(origin_x);
+		box.top = static_cast<UINT>(origin_y);
 		box.front = 0;
-		box.right = static_cast<UINT>(crop_x) + target_w;
-		box.bottom = static_cast<UINT>(crop_y) + target_h;
+		box.right = static_cast<UINT>(origin_x) + copy_w;
+		box.bottom = static_cast<UINT>(origin_y) + copy_h;
 		box.back = 1;
 		context->CopySubresourceRegion(slots[chosen].Get(), 0, 0, 0, 0, source.get(), 0, &box);
 	}
@@ -376,6 +397,8 @@ bool WgcCapture::Core::Start(const std::shared_ptr<Core> &self, HWND hwnd, uint3
 		InvalidatePublishedLocked();
 		last_written = -1;
 		last_copy_tick = 0;
+		first_frame_logged = false;
+		frame_size_warned = false;
 
 		const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
 						    D3D_FEATURE_LEVEL_10_0};
@@ -541,6 +564,8 @@ bool WgcCapture::Core::Resize(const std::shared_ptr<Core> &self, uint32_t w, uin
 		height.store(h, std::memory_order_release);
 		last_written = -1;
 		last_copy_tick = 0;
+		first_frame_logged = false;
+		frame_size_warned = false;
 		// Invalidate the old publication, bump generation and wake the consumer so it drops
 		// its old OBS textures before the first new-generation frame is published.
 		InvalidatePublishedLocked();

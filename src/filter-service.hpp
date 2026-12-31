@@ -63,6 +63,9 @@ private:
 	GlobalFilterSettings Sanitize(const GlobalFilterSettings &raw) const;
 
 	std::string ConfigPath() const;
+	std::string ConfigDir() const;
+	bool EnsureConfigDirectory() const;
+	void LogConfigDirFailureOnce(const std::string &dir) const;
 	std::wstring CachePath(const std::string &key) const;
 	bool LoadCacheIntoEngine(const std::string &key);
 	void WriteCache(const std::string &key, const std::string &text) const;
@@ -89,6 +92,7 @@ private:
 	std::atomic<bool> cache_save_pending_{false};
 	std::thread worker_;
 	std::vector<BuiltinFilterList> builtins_;
+	mutable bool config_dir_failure_logged_ = false;
 
 	// Transient download failures (HTTP 429 / 5xx / network / empty response) retry with
 	// 15s -> 30s -> 60s -> 120s exponential backoff instead of waiting for the 6h refresh.

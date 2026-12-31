@@ -125,6 +125,24 @@ bool IsNavigableUrl(const std::string &url)
 	return IsHttpLikeUrl(url) || StartsWithNoCase(url, "file://") || StartsWithNoCase(url, "about:blank");
 }
 
+// Host windows must be at least the physical pixel size of the source. With per-monitor DPI
+// scaling (125%/150%) a smaller window would make WGC frames smaller than the target size,
+// so scale by the window/system DPI and never shrink below the requested pixel count.
+uint32_t PhysicalWindowSize(HWND hwnd, uint32_t pixels)
+{
+	UINT dpi = 0;
+	if (hwnd)
+		dpi = GetDpiForWindow(hwnd);
+	if (dpi == 0)
+		dpi = GetDpiForSystem();
+	if (dpi == 0)
+		dpi = 96;
+	if (dpi <= 96)
+		return pixels;
+	const uint64_t scaled = (static_cast<uint64_t>(pixels) * dpi + 95) / 96;
+	return static_cast<uint32_t>(std::min<uint64_t>(scaled, 0x7fffffffu));
+}
+
 const char *ResourceTypeForContext(COREWEBVIEW2_WEB_RESOURCE_CONTEXT context)
 {
 	switch (context) {
@@ -896,21 +914,34 @@ void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t
 	session->audio_profile = audio_profile;
 	session->env_key = isolated_audio ? EnvKeyFor(audio_profile) : std::wstring();
 
-	// Host window: hidden from the taskbar/Alt-Tab, never activated, no redirection bitmap
-	// (content is presented purely through DirectComposition), and parked off-screen.
-	const DWORD ex_style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+	// Host window: kept on the primary monitor at (0, 0) so DWM treats it as a visible,
+	// composited window and WGC receives frames. It is hidden from the taskbar/Alt-Tab,
+	// never activated, click-through (WS_EX_TRANSPARENT) and effectively invisible via
+	// layered alpha 1/255 (LWA_ALPHA 0 can be skipped by DWM). Off-screen (-32000) or
+	// WS_EX_NOREDIRECTIONBITMAP windows were observed to produce black WGC frames on
+	// Windows 11 / Intel Iris Xe, so neither is used here.
+	const DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+	const int initial_w = static_cast<int>(PhysicalWindowSize(nullptr, session->width));
+	const int initial_h = static_cast<int>(PhysicalWindowSize(nullptr, session->height));
 	auto *host_ctx = new (std::nothrow) HostContext{this, id};
 	if (!host_ctx)
 		return;
-	HWND host = CreateWindowExW(ex_style, kHostWindowClass, L"MuteAd", WS_POPUP, -32000, -32000,
-				    static_cast<int>(session->width), static_cast<int>(session->height), nullptr, nullptr,
-				    GetModuleHandleW(nullptr), host_ctx);
+	HWND host = CreateWindowExW(ex_style, kHostWindowClass, L"MuteAd", WS_POPUP, 0, 0, initial_w, initial_h,
+				    nullptr, nullptr, GetModuleHandleW(nullptr), host_ctx);
 	if (!host) {
 		delete host_ctx;
 		Log(LOG_ERROR, "MuteAd: 호스트 창 생성 실패 (%lu)", GetLastError());
 		return;
 	}
 	session->host_window = host;
+	const int physical_w = static_cast<int>(PhysicalWindowSize(host, session->width));
+	const int physical_h = static_cast<int>(PhysicalWindowSize(host, session->height));
+	if (physical_w != initial_w || physical_h != initial_h) {
+		SetWindowPos(host, nullptr, 0, 0, physical_w, physical_h,
+			     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+	}
+	if (!SetLayeredWindowAttributes(host, 0, 1, LWA_ALPHA))
+		Log(LOG_WARNING, "MuteAd: 호스트 창 레이어 알파 설정 실패 (%lu)", GetLastError());
 	ShowWindow(host, SW_SHOWNOACTIVATE);
 
 	// DirectComposition visual tree: the WebView2 CompositionController renders into it.
@@ -2689,8 +2720,10 @@ void WebViewRuntime::SetSize(uint64_t session_id, uint32_t width, uint32_t heigh
 		session->width = width;
 		session->height = height;
 		if (session->host_window) {
-			SetWindowPos(session->host_window, nullptr, -32000, -32000, static_cast<int>(width),
-				     static_cast<int>(height), SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+			SetWindowPos(session->host_window, nullptr, 0, 0,
+				     static_cast<int>(PhysicalWindowSize(session->host_window, width)),
+				     static_cast<int>(PhysicalWindowSize(session->host_window, height)),
+				     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
 		}
 		if (session->popup_active && session->popup_hwnd) {
 			// The popup keeps its own client size; OBS render stretches the captured popup to
