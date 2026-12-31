@@ -23,6 +23,8 @@
 
 [한국어](README.md) | **English**
 
+**⬇️ [Download latest (`MuteAd-windows-x64.zip`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** · [Release notes](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)
+
 > [!NOTE]
 > ### 🌍 Welcome — built with streamers everywhere in mind!
 > I'm a Korean developer, so the main repository page starts in Korean (thanks for understanding!).
@@ -147,7 +149,7 @@ Per OBS's official policy ([*Legacy Plugin Developer Info*](https://obsproject.c
 | **New official path ✅** | **`C:\ProgramData\obs-studio\plugins\mutead\`** | ✅ **Supported in OBS 33.x and ready for OBS 34+** |
 
 ### Step 1 — Download & unzip
-1. Download **`MuteAd-windows-x64.zip`** from GitHub **Releases** (or Actions artifacts).
+1. **[⬇️ Download the latest `MuteAd-windows-x64.zip`](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** *(want release notes or an older version? Check the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)!)*
 2. Inside, you'll find **`obs-studio` → `plugins` → `mutead`**. That whole **`mutead`** folder is what you copy!
 
 ### Step 2 — Put it in the right place (pick ONE)
@@ -255,8 +257,16 @@ Every push triggers `.github/workflows/build-windows.yml` to test, build, and up
 > **MuteAd license:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
 >
 > MuteAd does **not** copy, fork, or derive from GPL OBS source code (`obs-browser`, `obs-plugintemplate`, etc.). It is written independently against the public `libobs` plugin API.
+
+> [!NOTE]
+> **License Notes & Maker's Wish**
+> - **Legal terms:** The unmodified [LICENSE](LICENSE) (`BlueOak-1.0.0`) governs this project. You are free to use, modify, and redistribute it (including privately), with explicit patent protection and a **30-day excuse clause** for missed notices.
+> - **Why I switched:** I started with `0BSD` like my other small tools, but after realizing how much time, trial and error, and hard work went into `MuteAd`, I wanted attribution and that effort to be gently respected. Even so, I didn't want to lock it behind a heavy license, so I chose the plain-language, forgiving **`BlueOak-1.0.0`**.
 >
-> This project took a great deal of thought, trial and error, and hard work to build. You are free to use it under `BlueOak-1.0.0`, and it would mean a lot if you put it to good use in ways that make the world a little better. Even if you accidentally leave out the license notice, everything is completely fine as long as you add it within 30 days!
+> **Beyond the license itself, I'd warmly appreciate three small favors:**
+> 1. **Please keep the license notice with copies.** When sharing or redistributing the code, include the `LICENSE` text or a link to `https://blueoakcouncil.org/license/1.0.0`. If it's ever missed by mistake, adding it within **30 days** makes everything completely fine!
+> 2. **Please put it to good use.** Using `MuteAd` in ways that genuinely help streamers, viewers, or developers—making things a little better—means the world to me.
+> 3. **Please feel free to share improvements or test reports.** You're also more than welcome to fork it, improve it, and make it your own! Totally optional, of course, but bug fixes, ideas, or OBS stats from other GPUs (NVIDIA/AMD, Windows 10/11) are always welcome in [Issues](https://github.com/Bitgaram-vtuber/obs-mutead-browser/issues)!
 
 ### Open-Source & SDK Dependencies
 

@@ -25,6 +25,8 @@
 
 **한국어** | [English](README.en.md)
 
+**⬇️ [최신 버전 바로 다운로드 (`MuteAd-windows-x64.zip`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** · [릴리스 노트 보기](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)
+
 > [!NOTE]
 > ### 🌍 Hi there! Looking for English?
 > Welcome! I'm a Korean developer, so this main page starts in Korean—thanks for understanding!
@@ -160,7 +162,7 @@ OBS에서 **`MuteAd 브라우저 (광고 차단)`** 소스를 추가하고 **속
 ---
 
 ### 1️⃣ 파일 내려받기 & 압축 풀기
-1. GitHub **Releases** (또는 Actions 아티팩트)에서 **`MuteAd-windows-x64.zip`**을 내려받습니다.
+1. **[⬇️ 최신 `MuteAd-windows-x64.zip` 바로 내려받기](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** *(릴리스 노트나 이전 버전은 [Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)에서 볼 수 있어요!)*
 2. 압축을 풀면 **`obs-studio` → `plugins` → `mutead`** 폴더가 나옵니다.
    - 우리가 복사할 폴더는 바로 이 **`mutead` 폴더 통째로**입니다!
 
@@ -291,8 +293,16 @@ GitHub Actions(`.github/workflows/build-windows.yml`)가 push마다 테스트·�
 > **MuteAd 본체 라이선스:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
 >
 > MuteAd는 `obs-browser`, `obs-plugintemplate` 등 GPL 라이선스의 OBS 소스 코드를 복사·포크·파생하지 않고, 공개된 `libobs` 플러그인 API만 사용해 독립적으로 작성했습니다.
+
+> [!NOTE]
+> **라이선스 적용 기준 & 제작자의 부탁**
+> - **법적 기준:** 공식 [LICENSE](LICENSE) 원문(`BlueOak-1.0.0`)이 그대로 적용됩니다. 자유롭게 사용·수정·배포하실 수 있으며(비공개 사용 포함), 특허 보호와 **표기 누락 시 30일 유예 조항**이 포함됩니다.
+> - **전환 사정:** 다른 작은 도구들처럼 가볍게 `0BSD`로 시작했지만, 많은 시간과 시행착오, 고생 끝에 만든 프로젝트라 최소한의 출처 표기와 가치는 꼭 지키고 싶었습니다. 그렇다고 무거운 라이선스로 가기는 저도 싫어서 친근하고 읽기 쉬운 **`BlueOak-1.0.0`**을 선택했습니다.
 >
-> 이 프로젝트는 정말 많은 고민과 시행착오 끝에 어렵게 만들었습니다. `BlueOak-1.0.0` 범위 안에서 자유롭게 사용해 주시되, 세상을 조금 더 이롭게 하는 데 보태어 주시면 큰 힘이 됩니다. 실수로 라이선스 표기를 빠뜨리셨더라도 30일 안에만 챙겨 주시면 언제든 괜찮습니다!
+> **법적 의무와 별개로, 제작자로서 이 세 가지만 부탁드려요:**
+> 1. **출처·라이선스를 함께 남겨 주세요.** 코드를 가져다 배포하실 때는 `LICENSE` 파일이나 `https://blueoakcouncil.org/license/1.0.0` 링크를 함께 챙겨 주세요. 실수로 빠뜨리셨더라도 **30일 안에만 추가해 주시면 언제든 괜찮습니다!**
+> 2. **세상을 조금 더 이롭게 하는 데 써 주세요.** 방송하시는 분, 시청자분, 개발자분들께 실제로 도움이 되는 좋은 곳에 보태어 주시면 정말 큰 보람이 될 것 같아요.
+> 3. **개선 아이디어나 실측 결과는 편하게 나눠 주세요.** 포크해서 마음껏 개선하고 나만의 도구로 만드셔도 환영해요! 강제는 아니지만 버그 수정, 좋은 아이디어, 다른 GPU 환경(NVIDIA/AMD/Win10·11)의 OBS 통계 제보가 생기면 [Issues](https://github.com/Bitgaram-vtuber/obs-mutead-browser/issues)로 가볍게 알려 주세요!
 
 ### 함께 활용한 오픈소스 · SDK (출처 & 라이선스 & 감사)
 
