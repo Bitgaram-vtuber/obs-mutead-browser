@@ -137,6 +137,16 @@ CI(`.github/workflows/build-windows.yml`)가 Windows x64에서 Rust 테스트, c
 OBS SDK 빌드, 플러그인 빌드, `MuteAd-windows-x64.zip` 패키징 및 업로드(태그 푸시 시 GitHub Release
 자동 생성)를 수행합니다.
 
+### 성능 (전/후)
+
+- **필터 파싱 → 바이너리 캐시 복원** (Linux x86_64 release에서 `mutead-filter-core` 실측,
+  기본 목록 3종 약 150,366줄, 5회 중앙값): `.txt` 파싱 **80.1 ms** → 바이너리 스냅샷 복원
+  **6.1 ms** (약 **13×** 단축, 스냅샷 7,085,336 bytes; 직렬화 1.4 ms).
+- **`mutead.dll` 크기** (Windows x64 Release, GitHub Actions 아티팩트 실측): 최적화 전
+  **3,417,600 bytes** → 후 **3,531,264 bytes** (+3.3%, 바이너리 캐시 FFI·오디오 분리 코드 포함;
+  Rust `opt-level=3` thin LTO + MSVC `/Oi /Ot /Gw /Gy /GL /LTCG /OPT:REF /OPT:ICF`).
+- `cargo test --workspace --locked`: 24개 테스트 통과(캐시 생성/복원/손상 fallback 포함).
+
 ### 문서
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — 구조, 스레딩, 해제 순서, 최적화
@@ -262,6 +272,12 @@ administrator rights). Alternatively extract the zip anywhere and point the
 - **Filter refresh:** automatically shortly after startup and every 6 hours, plus on demand
   with the "Update filters now" button. The next launch restores the binary engine cache and
   only reparses `.txt` lists when filters change.
+- **Performance (before → after):** filter `.txt` parse **80.1 ms** → binary cache restore
+  **6.1 ms** (~13× faster; Linux x86_64 release benchmark of the Rust core with the 3 default
+  lists, ~150,366 lines, snapshot 7,085,336 bytes). `mutead.dll` (Windows x64 Release):
+  **3,417,600 → 3,531,264 bytes** (+3.3%; Rust `opt-level=3` thin LTO, MSVC
+  `/Oi /Ot /Gw /Gy /GL /LTCG /OPT:REF /OPT:ICF`). `cargo test --workspace --locked`: 24 tests
+  pass (cache create/restore/corrupt fallback included).
 - **Build & CI:** see `.github/workflows/build-windows.yml`; every push runs Rust tests,
   the cbindgen header consistency check, builds the OBS 33 SDK + plugin, and uploads
   `MuteAd-windows-x64.zip`. Pushing a `v*` tag also publishes a GitHub Release.

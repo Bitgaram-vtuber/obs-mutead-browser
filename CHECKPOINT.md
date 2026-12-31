@@ -1,14 +1,19 @@
 # MuteAd Progress Checkpoint
 
-- Status: **M7 implementado — CI 검증 대기** (1차 상호작용 트랙 A+B·한글 IME는 run 52954978256에서 green; 2단계 자동 오디오·캐시·최적화 구현 완료)
+- Status: **DONE** (M1–M7 complete; Track A+B + Korean IME baseline green in run `52954978256`;
+  audio automation + binary cache + final optimization green in run `52977893720`; artifact
+  downloaded and verified)
 - Repository: `Bitgaram-vtuber/obs-mutead-browser` (private)
 - Last updated: 2026-12-31
-- Final build run: https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52873272307 (commit `f35d363`)
-- Artifact: `MuteAd-windows-x64.zip` (GitHub artifact id `18292500409`, 2,866,306 bytes), containing
-  `MuteAd-windows-x64.zip` (sha256 `1c30b338da4a07b0cab00e46cec8bce69750744d48395b03cad2afef87f9a2c9`)
-  with `obs-studio/plugins/mutead/mutead.dll` (3,417,600 bytes; sha256
-  `9cbf096abcab8830c10c8729c611546e829e2b2cc38f7f668a82b8dfa74f1060`), identical
-  `bin/64bit/mutead.dll`, `data/locale/en-US.ini`, `data/locale/ko-KR.ini`, `LICENSE`,
+- Final code build run: https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52977893720 (commit `1d20d4e`)
+- Artifact: `MuteAd-windows-x64.zip` (GitHub artifact id `18336100134`, 2,975,697 bytes),
+  downloaded without Authorization on the Azure redirect and verified: contains
+  `MuteAd-windows-x64.zip` (2,982,139 bytes, sha256 `16ece0a6401f3fe753c3bc70067172fffac0209ff914e45e50425b08de5d23fb`)
+  with `obs-studio/plugins/mutead/mutead.dll` (3,531,264 bytes; sha256
+  `2f00e4f9f92ead3e6f9bb657f0cf5628b4329ffd5fabb35c375dc745fd7609ff`, PE32+ x86-64 DLL),
+  identical `bin/64bit/mutead.dll`, `data/locale/en-US.ini` (line 15
+  `MuteAdSource.IsolatedAudio=Use isolated audio (separate volume)`), `data/locale/ko-KR.ini`
+  (line 15 `MuteAdSource.IsolatedAudio=독립 오디오 사용 (별도 볼륨 조절)`), `LICENSE`,
   `README.md`, `THIRD_PARTY_NOTICES.md`.
 
 ## Milestones
@@ -96,8 +101,15 @@ Implemented on top of `e7cc42f` (Track A+B + Korean IME baseline, CI run `529549
   - serialize median 1.4 ms. `cargo test --workspace --locked`: 24/24 pass (21 core + 3 FFI),
     including cache roundtrip, corruption fallback, stale key rejection, cache-key
     sensitivity, cosmetic cache.
-- **mutead.dll size (before):** 3,417,600 bytes (artifact from run `52873272307`).
-- **mutead.dll size (after):** pending CI artifact verification.
+- **mutead.dll size:** before **3,417,600 bytes** (run `52873272307`) → after **3,531,264 bytes**
+  (run `52977893720`, +113,664 bytes / +3.3% for the binary-cache FFI + audio isolation code);
+  outer artifact 2,866,306 → 2,975,697 bytes. Built with MSVC Release `/Oi /Ot /Gw /Gy`
+  `/GL`+`/LTCG` `/OPT:REF /OPT:ICF` and Rust `opt-level=3`, thin LTO, codegen-units=1.
+- **Verification scope:** local measurements come from Linux x86_64 release Rust benchmark
+  (same pure-Rust code); Windows numbers for DLL/zip come from the downloaded GitHub Actions
+  artifact of run `52977893720`. Windows OBS GUI runtime logs (OBS-side parse/restore ms,
+  interactive rendering/audio/IME checks) remain covered by `TEST_PLAN.md` manual checks;
+  no Windows GUI is available in this cloud sandbox.
 
 ## CI log
 
@@ -143,9 +155,21 @@ Implemented on top of `e7cc42f` (Track A+B + Korean IME baseline, CI run `529549
   - `Build OBS plugin (Windows x64)`: success (OBS 33.0.3 SDK built on runner; plugin built
     and packaged). Artifact `MuteAd-windows-x64.zip` (2,866,306 bytes) verified: inner
     `MuteAd-windows-x64.zip` lists the OBS 33 layout above; both DLL paths are identical.
+- Run 6 (`52954978256`, commit `e7cc42f`): success — Track A+B (OBS Interact + native IME
+  popup) baseline before M7.
+- Run 7 (`52976847651`, commit `981cb2c`): Rust tests + cbindgen header success; plugin build
+  failed at `filter-service.cpp(460)`: `std::lock_guard<std::mutex>` on `engine_m_` inside
+  `FilterService::SaveEngineCache() const` (C2665). Fixed by making `engine_m_` `mutable`.
+- Run 8 (`52977893720`, commit `1d20d4e`, https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52977893720):
+  - `Rust tests & FFI header check`: success (Windows MSVC: 24/24 tests, cbindgen header in sync).
+  - `Build OBS plugin (Windows x64)`: success. Artifact `MuteAd-windows-x64.zip` (id
+    `18336100134`, 2,975,697 bytes) downloaded without auth on the 302 redirect and verified
+    as listed at the top of this file. Final docs-only commit is marked `[skip ci]` so this
+    verified code artifact remains the latest build.
 
 ## Next
 
 1. Optional: push a `v*` tag (e.g. `v0.1.0`) to auto-publish a GitHub Release.
-2. Manual GUI verification of `TEST_PLAN.md` sections 2–8 on real hardware (rendering,
-   transparency, sleep modes, filters, audio mixer) — plugin load is already verified.
+2. Manual GUI verification of the updated `TEST_PLAN.md` sections 2–8 on real Windows/OBS
+   hardware (isolated audio mixer separation, low-memory sleep transitions, binary-cache
+   fallback logs, rendering/IME regression). Plugin load and CI/artifact verification are done.
