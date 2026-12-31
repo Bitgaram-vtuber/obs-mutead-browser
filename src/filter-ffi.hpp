@@ -40,6 +40,9 @@ public:
 	std::string CosmeticScript(const std::string &url) const;
 	std::string StatsJson() const;
 	uint64_t Generation() const;
+	std::string CacheKey() const;
+	bool ExportSnapshot(std::string &out) const;
+	bool RestoreSnapshot(const std::string &data, const std::string &expected_key) const;
 
 private:
 	MuteAdEngine *engine_ = nullptr;

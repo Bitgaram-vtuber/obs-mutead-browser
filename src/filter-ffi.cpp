@@ -136,6 +136,44 @@ uint64_t FilterFfi::Generation() const
 	return mutead_engine_generation(engine_);
 }
 
+std::string FilterFfi::CacheKey() const
+{
+	if (!engine_)
+		return {};
+	return TakeOwnedString(mutead_engine_cache_key(engine_));
+}
+
+bool FilterFfi::ExportSnapshot(std::string &out) const
+{
+	out.clear();
+	if (!engine_)
+		return false;
+	uint8_t *data = nullptr;
+	size_t len = 0;
+	MuteAdStatus status = mutead_engine_export_snapshot(engine_, &data, &len);
+	bool ok = false;
+	TakeStatus(status, &ok);
+	if (!ok || !data || len == 0) {
+		if (data)
+			mutead_buffer_free(data, len);
+		return false;
+	}
+	out.assign(reinterpret_cast<const char *>(data), len);
+	mutead_buffer_free(data, len);
+	return true;
+}
+
+bool FilterFfi::RestoreSnapshot(const std::string &data, const std::string &expected_key) const
+{
+	if (!engine_ || data.empty() || expected_key.empty())
+		return false;
+	MuteAdStatus status = mutead_engine_restore_snapshot(
+		engine_, reinterpret_cast<const uint8_t *>(data.data()), data.size(), expected_key.c_str());
+	bool ok = false;
+	TakeStatus(status, &ok);
+	return ok;
+}
+
 uint32_t AbiVersion()
 {
 	return mutead_abi_version();

@@ -66,6 +66,13 @@ inline std::string WideToUtf8(const std::wstring &text)
 	return WideToUtf8(text.c_str(), static_cast<int>(text.size()));
 }
 
+inline std::string WideToUtf8(const wchar_t *text)
+{
+	if (!text)
+		return {};
+	return WideToUtf8(text, static_cast<int>(wcslen(text)));
+}
+
 inline std::wstring Utf8ToWide(const char *text, int length)
 {
 	if (!text || length == 0)
@@ -168,6 +175,23 @@ inline std::string Fnv1aHex(const std::string &text)
 {
 	char buffer[32];
 	snprintf(buffer, sizeof(buffer), "%016llx", static_cast<unsigned long long>(Fnv1a64(text)));
+	return buffer;
+}
+
+// Generates a random 128-bit profile id (32 lowercase hex characters) used to name an
+// isolated audio profile folder.
+inline std::string NewProfileId()
+{
+	GUID guid{};
+	if (FAILED(CoCreateGuid(&guid))) {
+		char fallback[48];
+		snprintf(fallback, sizeof(fallback), "%08lx%08lx", GetCurrentProcessId(), GetTickCount());
+		return fallback;
+	}
+	char buffer[40];
+	snprintf(buffer, sizeof(buffer), "%08lx%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x",
+		 static_cast<unsigned long>(guid.Data1), guid.Data2, guid.Data3, guid.Data4[0], guid.Data4[1],
+		 guid.Data4[2], guid.Data4[3], guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7]);
 	return buffer;
 }
 

@@ -36,14 +36,28 @@ OBS (graphics thread)             UI thread (STA, process-wide)          WGC wor
 - One `WebViewRuntime` singleton owns:
   - a dedicated STA UI thread with a message-only task window (`WM_APP+0x41` task queue,
     `WM_APP+0x42` quit) that pumps all WebView2 callbacks;
-  - one `ICoreWebView2Environment` created lazily with **single-flight** semantics: concurrent
-    session creations wait on the same in-flight creation instead of creating a second
-    environment;
+  - an environment map keyed by audio profile (`""` = shared default) with **single-flight**
+    creation per key: concurrent session creations wait on the same in-flight environment.
+    The shared default environment (`%LocalAppData%\MuteAd\WebView2`) holds every source
+    with "Use isolated audio" OFF, so those sources share one browser process, one memory
+    set and one login session. Each ON source has a stable random `audio_profile` persisted in
+    its source settings and its own environment (`WebView2-isolated-<profile>`), giving it a
+    separate browser/Audio Service process, independent OBS mixer volume bar and its own
+    login (no password saving/auto-login is implemented). When the last source of an
+    isolated profile is destroyed or switched back, that environment is released so its
+    browser process can exit; the profile folder is kept.
   - per-source sessions (host HWND, `ICoreWebView2CompositionController`, controller,
     composition controller, DirectComposition device/target/visual, event tokens).
-- `UserDataFolder` is `%LocalAppData%\MuteAd\WebView2`. Browser switches disable first-run,
-  background networking, translation, sync, browser extensions, notifications, auto-update
-  popups and automatic DevTools.
+- Browser switches disable first-run, background networking, translation, sync, browser
+  extensions, notifications, auto-update popups and automatic DevTools. Conservative
+  background/memory savers added in the final optimization pass (checklist: none affect
+  login, media playback, transparency, input or IME):
+  - `--disable-breakpad` (no crash uploads), `--disable-domain-reliability`,
+    `--disable-client-side-phishing-detection`, `--disable-component-extensions-with-background-pages`,
+    `--no-pings` (no hyperlink auditing), `--disable-background-mode`.
+  - Kept existing safe switches (`--autoplay-policy=no-user-gesture-required`,
+    `--disable-background-networking`, `--disable-features=msWebOOUI,...`). Flags that could
+    throttle timers/rendering of visible or audio-playing pages were intentionally not added.
 - Host windows are `WS_POPUP` + `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP`,
   parked off-screen and shown with `SW_SHOWNOACTIVATE`. Only the composition controller is
   captured; no `PrintWindow`/BitBlt/GDI screen capture is used anywhere.
@@ -56,28 +70,37 @@ OBS (graphics thread)             UI thread (STA, process-wide)          WGC wor
    visual on the host window.
 2. `WgcCapture` creates a `Windows.Graphics.Capture` item for that window, a free-threaded
    D3D11 device, and three `D3D11_RESOURCE_MISC_SHARED` RGBA textures (slots).
-3. On `FrameArrived` (throttled to the source's FPS limit) the worker copies the captured
-   surface into the next slot with `CopyResource` and flushes, then publishes the slot
-   index and an atomic sequence number.
-4. The OBS graphics thread opens each slot as an OBS texture once
-   (`gs_texture_open_shared`) and draws the latest slot with `gs_draw_sprite` inside a
-   pushed blend state (`gs_blend_state_push/pop`).
+3. On `FrameArrived` (throttled to the source's FPS limit) the free-threaded worker gets the
+   WGC frame surface as an `ID3D11Texture2D` and performs a single GPU-side
+   `CopyResource`/`CopySubresourceRegion` into the next slot (never the latest/drawing
+   slot), then `Flush()`es and publishes the slot index + atomic sequence number. No CPU
+   readback or CPU memory copy exists anywhere in the pipeline.
+4. The OBS graphics thread caches one OBS shared texture per WGC slot
+   (`gs_texture_open_shared`) and reuses it across frames; it reopens a slot only when the
+   capture object or shared handle changes (session recreation / resize), and draws the
+   latest slot with `gs_draw_sprite` inside a pushed premultiplied-alpha blend state.
 5. **Dirty-frame optimization (④):** if the sequence number has not changed since the last
-   draw, the graphics thread skips drawing/copying entirely, so idle pages cost no GPU
-   bandwidth. Resizing replaces slots atomically; the old slots are released only when the
-   graphics thread no longer holds them.
+   draw, the graphics thread skips drawing entirely, so idle pages cost no GPU bandwidth.
+   Resizing replaces slots atomically; the old slots are released only when the graphics
+   thread no longer holds them.
+6. **Zero-copy reality check:** WGC's frame-pool surfaces are owned by the capture session
+   and are not shareable cross-device handles, so a true zero-copy handoff to OBS is not
+   available through the public WGC API. The implemented path is the lowest-copy one:
+   DirectComposition GPU composition → WGC GPU surface → one GPU `CopyResource` into a
+   shared D3D11 slot → OBS opens the shared handle directly. The final pass removed the
+   previous per-frame `gs_texture_open_shared`/destroy churn (now once per slot) and kept
+   frame-pool depth at 2 to bound latency.
 
-## 4. Smart auto-suspend (optimization ③)
+## 4. Smart auto-suspend + precision memory levels (optimization ③/⑥)
 
 Sleep mode is a per-source property: `auto` (default), `always` (Always full sleep) and
-`off` (Never sleep).
+`off` (Never sleep). `EvaluateSleep` resolves one target state per session:
 
 | State | Mode `auto` | Mode `always` | Mode `off` |
 |---|---|---|---|
-| Source visible in output or preview | active | active | active |
-| Hidden, page playing audio | **awake**, capture running | capture paused + `TrySuspend()` | active |
-| Hidden, WebSocket/EventSource active | capture paused, **no `TrySuspend()`** | capture paused + `TrySuspend()` | active |
-| Hidden, otherwise | capture paused + `TrySuspend()` | capture paused + `TrySuspend()` | active |
+| Visible, or interact window open / Track A focus hold | awake | awake | awake |
+| Hidden, page playing audio or WebSocket/EventSource active | capture paused + `MemoryUsageTargetLevel(Low)` (awake fallback if runtime < 19) | capture paused + `TrySuspend()` | awake |
+| Hidden, otherwise | capture paused + `TrySuspend()` | capture paused + `TrySuspend()` | awake |
 
 - Audio state is read from `ICoreWebView2_8::get_IsDocumentPlayingAudio` and its change
   event.
@@ -86,10 +109,18 @@ Sleep mode is a per-source property: `auto` (default), `always` (Always full sle
   only to count open instances and reports changes via `PostWebMessageAsJson`; the C++ side
   receives them in `WebMessageReceived` as typed JSON (`mutead:realtime`). The hook never
   modifies page data, network traffic or media.
-- Waking always uses `Resume()` + `put_IsVisible(TRUE)` + capture re-enable; MuteAd never
-  refreshes or restarts the page to wake it. If a source becomes visible while
-  `TrySuspend()` is in flight, the completion callback re-evaluates and resumes
-  immediately.
+- **Memory target level (`ICoreWebView2_19::put_MemoryUsageTargetLevel`):** hidden
+  audio/realtime sources keep their scripts and network connections alive while lowering
+  memory usage (`LOW`). Showing the source, any OBS Interact input, or opening the Track B
+  popup window immediately restores `NORMAL` (manually, not relying on WebView2 defaults)
+  and re-enables WGC capture.
+- **No mixed transitions:** the low-memory state and the `TrySuspend`/`Resume` state are
+  never changed in the same transition. Leaving `Low` for `TrySuspend` first sets `NORMAL`
+  and defers `TrySuspend` to the next UI tick; leaving `Suspend` for `Low` first calls
+  `Resume()`, then applies `LOW` on the next tick. Waking from `TrySuspend` always uses
+  `Resume()` + `put_IsVisible(TRUE)` + capture re-enable; MuteAd never refreshes or
+  restarts the page to wake it. If a source becomes visible while `TrySuspend()` is in
+  flight, the completion callback re-evaluates and resumes immediately.
 
 ## 5. Network-layer ad blocking and the Rust engine (optimization ②)
 
@@ -101,6 +132,19 @@ Sleep mode is a per-source property: `auto` (default), `always` (Always full sle
   blocked. Matching sub-requests are answered with a synthetic `CreateWebResourceResponse`
   (HTTP 403, empty body) with `put_Handled(TRUE)`. No JavaScript fallback is used to fight
   ads and no media playback is manipulated.
+- **Synchronous lightweight path (optimization ③):** the handler never takes a deferral. It
+  rejects non-network schemes on the UTF-16 URI before any UTF-8 allocation, avoids
+  converting the method for the common `GET` case, passes the session URL without copies,
+  and throttles per-request debug formatting. In Rust, whitelist matching is
+  allocation-free and ASCII case-insensitive (`host_slice_from_url`), and read-only `ArcSwap`
+  snapshots are loaded lock-free; no mutex is held during request evaluation.
+- **Cosmetic/custom CSS dedup (optimization ④):** `InjectPageCss` caches the cosmetic script
+  per URL + engine generation and remembers what script is already present in the current
+  document, so `DOMContentLoaded`, `NavigationCompleted` and refresh callbacks do not inject
+  the same CSS twice; removing custom CSS injects a removal script. The Rust core also
+  caches cosmetic scripts per host (bounded 128 entries) stamped with the snapshot
+  generation, so repeated queries for the same domain never rerun selector generation until
+  the filters change.
 - `ProcessFailed` is handled with a bounded automatic recovery: at most 3 recoveries per
   60 seconds window; beyond that the session logs and stays idle instead of looping.
 - **Rust workspace:**
@@ -124,6 +168,17 @@ Sleep mode is a per-source property: `auto` (default), `always` (Always full sle
   thread with WinHTTP (8 s connect / 12 s receive timeout, 16 MiB cap, HTTP 200 only,
   6-hour interval, plus one refresh shortly after startup and manual "Update filters
   now"). When nothing is cached, the self-authored offline fallback rules are used.
+- **Engine binary cache (optimization ②):** after a rebuild, `SharedEngine::export_snapshot`
+  serializes the compiled adblock-rust engine (`Engine::serialize`) and `FilterService`
+  writes it to `filter-cache\engine-<cache_key>.bin` (stale `engine-*.bin` files removed).
+  On startup it computes the cache key (FNV-1a 64 over cache format, core version, built-in
+  list URLs, fallback rules, full config JSON including custom URLs/rules/whitelist, and
+  key+length+hash of every stored list text), tries `mutead_engine_restore_snapshot` first
+  and only falls back to `Engine::new_with_filter_set` `.txt` parsing when the file is
+  missing, stale, truncated or corrupt (adblock-rust header/checksum validation rejects
+  corruption). The `.txt` list cache remains the source of truth for fallback. Parse and
+  restore durations are logged (`mutead: 필터 엔진 바이너리 캐시 복원 완료 (...)`) and
+  measured values are recorded in CHECKPOINT.md.
 
 ### Built-in filter lists
 
@@ -139,16 +194,30 @@ Sleep mode is a per-source property: `auto` (default), `always` (Always full sle
 List texts are never committed or bundled; URLs live in `crates/mutead-filter-core/src/lists.rs`
 and are documented in `THIRD_PARTY_NOTICES.md`.
 
-## 6. Audio mixer integration
+## 6. Audio mixer integration and automatic duplicate prevention
 
-`AudioCapture` runs on its own MTA thread. It activates a WASAPI process-loopback capture
-stream (`ActivateAudioInterfaceAsync` with `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`,
-`PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`) for the WebView2 browser process ID
-reported by `ICoreWebView2Environment8::GetProcessInfos`. The 48 kHz / stereo / 16-bit
-PCM stream is converted to planar float and sent to `obs_source_output_audio()` with
-monotonic timestamps. Because all sources share one browser process, multiple active
-MuteAd sources can receive the same browser audio; mute extra duplicate sources in the
-OBS mixer if needed.
+- **One output source per environment:** the UI thread maintains an audio owner for each
+  `CoreWebView2Environment` (`EnvSlot::audio_owner`). On `IsDocumentPlayingAudioChanged`,
+  navigation, controller creation/destruction and session teardown it recomputes the owner:
+  a source whose `shared->audio_playing` is true wins (most recently started playback
+  first), otherwise the lowest active session id in that environment is the fallback so
+  audio is ready as soon as any page starts playing. Only the owner gets
+  `shared->audio_output_enabled = true`; every other source in the same environment skips
+  WASAPI capture entirely (and stops an existing capture if ownership moves). This means
+  the shared environment never produces duplicate/echoed audio, with no user action or
+  warning popups.
+- **Isolated audio:** sources with the single bottom checkbox enabled live in their own
+  environment with their own browser process, so each has its own Audio Service PID, OBS
+  mixer entry and volume slider. Default (OFF) sources share one environment, one memory
+  set and one login.
+- **Capture:** `AudioCapture` runs on its own MTA thread. It activates a WASAPI
+  process-loopback capture stream (`ActivateAudioInterfaceAsync` with
+  `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`,
+  `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`) for the browser process ID reported
+  by `get_BrowserProcessId` and stored per session in `SessionShared::browser_pid`. The
+  48 kHz / stereo / 16-bit PCM stream is converted to planar float and sent to
+  `obs_source_output_audio()` with monotonic timestamps. If the browser PID changes after a
+  `ProcessFailed` recovery, capture restarts on the new PID.
 
 ## 7. Teardown order
 
@@ -178,6 +247,12 @@ then the capture object is released.
   NuGet package with `EXPECTED_HASH` verification into `<build>/_deps`, and builds the
   Rust static library (`cargo build --release --locked -p mutead-filter-ffi --target
   x86_64-pc-windows-msvc`) through a custom command.
+- **Release optimization (optimization ⑦):** Rust `[profile.release]` uses `opt-level = 3`,
+  `lto = "thin"`, `codegen-units = 1`, `panic = "unwind"` (required for FFI `catch_unwind`),
+  `strip = "debuginfo"`. MSVC Release adds `/Oi /Ot /Gw /Gy`, CMake
+  `INTERPROCEDURAL_OPTIMIZATION_RELEASE` (`/GL` + `/LTCG`) and `/OPT:REF /OPT:ICF`; `/utf-8
+  /permissive- /EHsc /W3 /MP` stay for correctness. No fast-math or behavior-changing flags
+  are used.
 - Module output is `mutead.dll` (`PREFIX ""`). Install rules place it in `bin/64bit` and
   locales in `data/locale`.
 - GitHub Actions (`.github/workflows/build-windows.yml`) runs Rust tests and the cbindgen
@@ -206,7 +281,7 @@ MuteAd-windows-x64.zip
 | OBS graphics thread | OBS textures, `gs_draw_sprite`, `obs_source_output_audio` (called from audio thread) | WebView2, DComp, WASAPI |
 | WebView2 UI thread (STA) | Environment, controllers, DComp, host HWNDs, `WebResourceRequested`, sleep state | OBS graph APIs |
 | WGC worker (`FrameArrived`, free-threaded) | D3D11 capture device, frame pool, `CopyResource` into shared slots | WebView2, OBS |
-| WASAPI audio thread (MTA) | `IAudioClient`, loopback capture, `obs_source_output_audio` | WebView2 UI objects |
+| WASAPI audio thread (MTA) | `IAudioClient`, loopback capture for the elected owner source, `obs_source_output_audio` | WebView2 UI objects |
 | Filter updater (WinHTTP) | settings file, cache files, shared Rust engine rebuild | WebView2, OBS |
 
 Cross-thread hand-offs use `PostTask` (UI thread), atomics + sequence numbers (capture

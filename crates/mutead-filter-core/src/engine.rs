@@ -1,6 +1,6 @@
 //! Shared immutable-snapshot filter engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::config::{FilterConfig, MAX_LIST_KEY_LEN, MAX_LIST_TEXT_BYTES};
 use crate::lists::{build_custom_rules_block, selected_builtin_keys, variant_list};
 use crate::scripts::{build_cosmetic_script, FALLBACK_RULES};
-use crate::whitelist::{host_from_url, is_host_whitelisted, is_url_whitelisted};
+use crate::whitelist::{host_slice_from_url, is_host_whitelisted, is_url_whitelisted};
 
 /// Core error type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +76,31 @@ impl EngineBundle {
     }
 }
 
+const ENGINE_CACHE_FORMAT: &str = "mutead-engine-cache-v1";
+const MAX_COSMETIC_CACHE_ENTRIES: usize = 128;
+
+/// Computes the list keys that are actually compiled into a snapshot.
+fn active_lists_for(config: &FilterConfig, texts: &BTreeMap<String, String>) -> Vec<String> {
+    let mut active: Vec<String> = Vec::new();
+    if config.block_ads {
+        for key in selected_builtin_keys(config) {
+            if texts.get(key).is_some_and(|text| !text.trim().is_empty()) {
+                active.push(key.to_string());
+            }
+        }
+        for url in &config.custom_urls {
+            if texts.get(url).is_some_and(|text| !text.trim().is_empty()) {
+                active.push(url.clone());
+            }
+        }
+        if !build_custom_rules_block(&config.custom_rules).is_empty() {
+            active.push("custom-rules".to_string());
+        }
+        active.push("mutead-fallback".to_string());
+    }
+    active
+}
+
 fn build_engine(config: &FilterConfig, texts: &BTreeMap<String, String>) -> (Engine, Vec<String>) {
     let mut set = FilterSet::new(false);
     let mut active: Vec<String> = Vec::new();
@@ -110,6 +135,48 @@ fn build_engine(config: &FilterConfig, texts: &BTreeMap<String, String>) -> (Eng
     (engine, active)
 }
 
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    hash
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    fnv1a_update(14695981039346656037, bytes)
+}
+
+/// Fingerprint of everything that affects the compiled engine: core version, config,
+/// custom rules/URLs, whitelist and the content of every stored list text.
+fn compute_cache_key(config: &FilterConfig, texts: &BTreeMap<String, String>) -> String {
+    let mut hash = 14695981039346656037u64;
+    hash = fnv1a_update(hash, ENGINE_CACHE_FORMAT.as_bytes());
+    hash = fnv1a_update(hash, crate::CORE_VERSION.as_bytes());
+    // Built-in list URLs and the bundled fallback rules also invalidate the cache so a
+    // changed list source or fallback ruleset always triggers a fresh parse.
+    for list in crate::BUILTIN_LISTS.iter() {
+        hash = fnv1a_update(hash, list.key.as_bytes());
+        hash = fnv1a_update(hash, list.url.as_bytes());
+    }
+    hash = fnv1a_update(hash, FALLBACK_RULES.as_bytes());
+    if let Ok(config_json) = serde_json::to_string(config) {
+        hash = fnv1a_update(hash, &config_json.into_bytes());
+    }
+    for (key, text) in texts {
+        hash = fnv1a_update(hash, &(key.len() as u64).to_le_bytes());
+        hash = fnv1a_update(hash, key.as_bytes());
+        hash = fnv1a_update(hash, &(text.len() as u64).to_le_bytes());
+        hash = fnv1a_update(hash, &fnv1a(text.as_bytes()).to_le_bytes());
+    }
+    format!("{hash:016x}")
+}
+
+struct CosmeticCache {
+    generation: u64,
+    entries: HashMap<String, Option<String>>,
+}
+
 #[derive(Serialize)]
 struct StatsView<'a> {
     generation: u64,
@@ -128,6 +195,7 @@ pub struct SharedEngine {
     config: Mutex<FilterConfig>,
     rebuild_lock: Mutex<()>,
     generation: AtomicU64,
+    cosmetic_cache: Mutex<CosmeticCache>,
 }
 
 impl Default for SharedEngine {
@@ -155,6 +223,10 @@ impl SharedEngine {
             config: Mutex::new(FilterConfig::default()),
             rebuild_lock: Mutex::new(()),
             generation: AtomicU64::new(0),
+            cosmetic_cache: Mutex::new(CosmeticCache {
+                generation: 0,
+                entries: HashMap::new(),
+            }),
         }
     }
 
@@ -221,6 +293,48 @@ impl SharedEngine {
     /// Returns the current immutable snapshot.
     pub fn snapshot(&self) -> Arc<EngineBundle> {
         self.current.load_full()
+    }
+
+    /// Returns a stable fingerprint of the current configuration, custom rules and
+    /// cached list texts. It changes whenever the compiled engine would change.
+    pub fn cache_key(&self) -> Result<String, CoreError> {
+        let config = self.config.lock().map_err(|_| CoreError::LockPoisoned)?.clone();
+        let texts = self.lists.lock().map_err(|_| CoreError::LockPoisoned)?.clone();
+        Ok(compute_cache_key(&config, &texts))
+    }
+
+    /// Serializes the current compiled engine snapshot (adblock-rust binary format).
+    pub fn export_snapshot(&self) -> Vec<u8> {
+        self.snapshot().engine.serialize()
+    }
+
+    /// Restores a previously exported engine snapshot when `expected_key` matches the
+    /// current configuration/texts. Returns `Ok(false)` when the key does not match or the
+    /// bytes are corrupt/truncated (caller should fall back to `rebuild()`).
+    pub fn restore_snapshot(&self, bytes: &[u8], expected_key: &str) -> Result<bool, CoreError> {
+        let _rebuild_guard = self.rebuild_lock.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let config = self.config.lock().map_err(|_| CoreError::LockPoisoned)?.clone();
+        let texts = self.lists.lock().map_err(|_| CoreError::LockPoisoned)?.clone();
+        if compute_cache_key(&config, &texts) != expected_key {
+            return Ok(false);
+        }
+        if bytes.is_empty() {
+            return Ok(false);
+        }
+        let mut engine = Engine::new_with_filter_set(FilterSet::new(false));
+        if engine.deserialize(bytes).is_err() {
+            return Ok(false);
+        }
+        let active_lists = active_lists_for(&config, &texts);
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let bundle = EngineBundle {
+            engine,
+            config,
+            active_lists,
+            generation,
+        };
+        self.current.store(Arc::new(bundle));
+        Ok(true)
     }
 
     /// Returns the current snapshot generation.
@@ -337,8 +451,22 @@ impl SharedEngine {
         if is_url_whitelisted(url, &config.whitelist) {
             return None;
         }
-        if host_from_url(url).is_none() {
+        let Some(host_slice) = host_slice_from_url(url) else {
             return None;
+        };
+        let host = host_slice.to_ascii_lowercase();
+        // Per-host cache stamped with the snapshot generation so repeated calls for the
+        // same domain never re-run selector generation until the filters change.
+        {
+            if let Ok(mut cache) = self.cosmetic_cache.lock() {
+                if cache.generation != bundle.generation {
+                    cache.entries.clear();
+                    cache.generation = bundle.generation;
+                }
+                if let Some(cached) = cache.entries.get(&host) {
+                    return cached.clone();
+                }
+            }
         }
         let resources = bundle.engine.url_cosmetic_resources(url);
         let mut selectors: Vec<String> = resources
@@ -349,15 +477,27 @@ impl SharedEngine {
             .collect();
         selectors.sort();
         selectors.dedup();
-        if selectors.is_empty() {
-            return None;
+        let script = if selectors.is_empty() {
+            None
+        } else {
+            let mut css = String::new();
+            for selector in selectors {
+                css.push_str(&selector);
+                css.push_str(" { display: none !important; }\n");
+            }
+            Some(build_cosmetic_script(&css))
+        };
+        if let Ok(mut cache) = self.cosmetic_cache.lock() {
+            if cache.generation != bundle.generation {
+                cache.entries.clear();
+                cache.generation = bundle.generation;
+            }
+            if cache.entries.len() >= MAX_COSMETIC_CACHE_ENTRIES {
+                cache.entries.clear();
+            }
+            cache.entries.insert(host, script.clone());
         }
-        let mut css = String::new();
-        for selector in selectors {
-            css.push_str(&selector);
-            css.push_str(" { display: none !important; }\n");
-        }
-        Some(build_cosmetic_script(&css))
+        script
     }
 
     /// Serializes engine status as JSON for OBS property display.

@@ -21,11 +21,26 @@ MuteAd는 OBS Studio 33.x용 Windows x64 네이티브 **브라우저 소스 플�
 - 필터 목록은 저장소/배포본에 포함하지 않고 런타임에 공식 URL에서 내려받아
   `%LocalAppData%\MuteAd\filter-cache`에 캐시합니다. 오프라인 최초 실행 시에는 자체 작성한
   초소형 폴백 규칙을 사용합니다.
-- **공유 최적화**: 프로세스 전역 WebView2 환경 1개, 전역 필터 엔진(Rust) 1개 공유.
-- **스마트 자동 절전(기본 Auto)**: 숨김 상태에서 오디오 재생 중이면 절전 안 함,
-  WebSocket/EventSource 활성 페이지는 WGC 캡처만 정지(`TrySuspend` 생략), 그 외에는 캡처 정지 +
-  `TrySuspend()`. 복귀 시 새로고침 없이 `Resume()`으로 깨어납니다.
-- **Dirty-frame 최적화**: 새 WGC 프레임이 없으면 GPU 텍스처 복사를 생략합니다.
+- **공유 최적화(기본)**: 평소에는 프로세스 전역 WebView2 환경 1개(메모리 1세트·로그인 100% 공유)와
+  전역 필터 엔진(Rust) 1개를 공유합니다. 속성창 하단의 **"독립 오디오 사용 (별도 볼륨 조절)"** 을
+  켠 소스만 별도 `UserDataFolder`/`CoreWebView2Environment`를 사용해 독립 Audio Service PID와
+  OBS 믹서 볼륨 바를 갖습니다(비밀번호 저장·자동 로그인 없음).
+- **오디오 자동 관리**: 같은 환경의 여러 MuteAd 소스 중 `ICoreWebView2_8::IsDocumentPlayingAudioChanged`로
+  실제 소리를 내는 소스를 우선 감지해 대표 출력 소스 1개만 WASAPI 루프백을 캡처하고, 나머지는
+  중복 캡처를 자동 차단합니다.
+- **스마트 자동 절전(기본 Auto)**: 숨김 상태에서 오디오·WebSocket/EventSource가 활성이면 WGC 캡처만
+  정지하고 `ICoreWebView2_19::put_MemoryUsageTargetLevel(Low)`로 스크립트·연결은 유지한 채 메모리만
+  절약하며, 다시 보이거나 상호작용 창을 열면 `Normal`로 수동 복원합니다. 그 외에는 캡처 정지 +
+  `TrySuspend()` 후 복귀 시 새로고침 없이 `Resume()`으로 깨어납니다.
+- **필터 바이너리 캐시**: 필터 `.txt` 파싱 결과(`adblock-rust` serialize)를
+  `%LocalAppData%\MuteAd\filter-cache\engine-<key>.bin`에 저장해 다음 실행 시 즉시 복원합니다.
+  필터 URL·옵션·버전·커스텀 규칙·목록 내용이 바뀔 때만 재생성하고, 캐시가 손상되면 `.txt` 재파싱으로
+  자동 복구합니다.
+- **경량 요청 처리**: `WebResourceRequested`는 deferral 없이 동기 반환하며, 같은 도메인·문서에 이미
+  적용한 코스메틱/커스텀 CSS는 다시 주입하지 않습니다(`WebResourceRequested` 경로는 할당·로그 최소화).
+- **Dirty-frame·슬롯 캐시 최적화**: OBS는 WGC 링 슬롯마다 공유 텍스처를 1회만 열어 재사용하고, 새
+  WGC 프레임이 없으면 GPU 텍스처 복사를 생략합니다. WGC→OBS 구간은 CPU 복사 없이 GPU 복사 1회만
+  수행합니다(상세는 ARCHITECTURE.md).
 - **보안**: `AddHostObjectToScript` 미사용. 페이지와의 통신은 타입이 지정된 JSON
   `WebMessageReceived`/`PostWebMessageAsJson`만 사용합니다. 렌더링 실패(`ProcessFailed`) 시
   상한이 있는 자동 복구를 수행합니다.
@@ -85,15 +100,16 @@ obs-studio\
 ### 사용 팁
 
 - **절전 모드**: `자동(Auto)`(기본), `항상 완전 절전`, `절전 안 함`.
-  - Auto: 오디오 재생 중 → 깨어 있음 / WebSocket·EventSource 활성 → 캡처만 정지 /
-    그 외 → 캡처 정지 + `TrySuspend()`.
+  - Auto: 숨김 + 오디오/WebSocket·EventSource 활성 → 캡처만 정지 + `MemoryUsageTargetLevel(Low)`
+    (복귀·상호작용 시 `Normal`) / 그 외 → 캡처 정지 + `TrySuspend()`(복귀 시 `Resume()`).
 - **필터 설정은 모든 MuteAd 소스가 공유**합니다(프로세스 전역 엔진 1개). 설정은
   `%LocalAppData%\MuteAd\filter-settings.json`에 저장됩니다.
-- **오디오**: 모든 소스가 같은 WebView2 브라우저 프로세스의 오디오를 공유하므로, 여러 MuteAd
-  소스가 동시에 있으면 각 소스에 같은 브라우저 오디오가 들어올 수 있습니다. 중복 소스는 OBS
-  오디오 믹서에서 음소거하세요.
+- **오디오**: 기본 상태에서는 여러 MuteAd 소스가 있어도 대표 소스 1개만 소리를 출력하며, 실제로
+  소리를 내는 소스가 자동으로 우선 선택됩니다. 별도 볼륨 바로 소스를 분리하려면 해당 소스 속성
+  하단의 "독립 오디오 사용 (별도 볼륨 조절)"을 켜세요.
 - **필터 업데이트 주기**: 시작 직후 1회 + 6시간마다 자동 갱신되며, 속성 창의
-  "필터 지금 업데이트" 버튼으로 즉시 갱신할 수 있습니다.
+  "필터 지금 업데이트" 버튼으로 즉시 갱신할 수 있습니다. 다음 실행에서는 바이너리 캐시가
+  우선 사용되고, 필터가 갱신될 때만 `.txt`를 다시 파싱합니다.
 
 ### 소스에서 빌드하기
 
@@ -150,13 +166,29 @@ Licensed under **0BSD**.
 - Filter lists are **never bundled**; they are downloaded at runtime from their official
   URLs and cached under `%LocalAppData%\MuteAd\filter-cache`. A tiny self-authored offline
   fallback ruleset is used before any list has been cached.
-- **Shared optimization:** a single process-wide WebView2 environment and a single global
-  Rust filter engine shared by all sources.
-- **Smart auto-suspend (default Auto):** hidden sources never sleep while playing audio;
-  pages with active WebSocket/EventSource connections only pause WGC capture (no
-  `TrySuspend()`); everything else pauses capture and calls `TrySuspend()`. Waking uses
-  `Resume()` and never reloads the page.
-- **Dirty-frame optimization:** GPU texture copies are skipped when WGC produced no new frame.
+- **Shared by default:** all sources normally share one process-wide WebView2 environment
+  (one memory set and one shared login) and one global Rust filter engine. Only sources with
+  **"Use isolated audio (separate volume)"** enabled at the bottom of the properties use a
+  separate `UserDataFolder` / `CoreWebView2Environment` with their own Audio Service PID and
+  OBS mixer volume bar (no password saving or auto-login).
+- **Automatic audio management:** among MuteAd sources in the same environment, the source
+  actually playing audio (`ICoreWebView2_8::IsDocumentPlayingAudioChanged`) is preferred as
+  the single representative output source; other sources skip duplicate WASAPI capture.
+- **Smart auto-suspend (default Auto):** hidden sources with audio or active
+  WebSocket/EventSource connections pause only WGC capture and call
+  `ICoreWebView2_19::put_MemoryUsageTargetLevel(Low)` to save memory while keeping scripts and
+  connections alive; becoming visible or opening the interact window restores `Normal`.
+  Everything else pauses capture + `TrySuspend()` and wakes with `Resume()` without reload.
+- **Filter binary cache:** compiled `.txt` parse results (`adblock-rust` serialize) are stored
+  in `%LocalAppData%\MuteAd\filter-cache\engine-<key>.bin` and restored on the next launch.
+  Regenerated only when filter URLs, options, version, custom rules or list contents change;
+  a corrupt cache automatically falls back to reparsing the `.txt` lists.
+- **Lightweight request path:** `WebResourceRequested` answers synchronously without
+  deferrals, and cosmetic/custom CSS already applied to the same domain/document is not
+  injected again (allocation and logging are minimized on the request path).
+- **Dirty-frame + slot texture cache:** OBS opens each WGC ring-slot shared texture once and
+  reuses it, and skips GPU copies when WGC produced no new frame. WGC → OBS uses only one GPU
+  copy per frame and no CPU copies (see ARCHITECTURE.md).
 - **Security:** `AddHostObjectToScript` is not used. The only host/page channel is typed
   JSON over `WebMessageReceived` / `PostWebMessageAsJson`. `ProcessFailed` triggers bounded
   automatic recovery.
@@ -219,14 +251,17 @@ administrator rights). Alternatively extract the zip anywhere and point the
 ### Notes
 
 - **Sleep mode:** `Auto` (default), `Always full sleep`, `Never sleep`. In Auto, hidden
-  sources stay awake while playing audio, pause only capture while WebSocket/EventSource
-  connections are active, and otherwise pause capture + `TrySuspend()`.
+  sources with audio or active WebSocket/EventSource connections pause only capture and use
+  `MemoryUsageTargetLevel(Low)` (restored to `Normal` on show/interaction); everything else
+  pauses capture + `TrySuspend()` and wakes with `Resume()`.
 - **Filter settings are shared by all MuteAd sources** and stored in
   `%LocalAppData%\MuteAd\filter-settings.json`.
-- **Audio:** because all sources share one WebView2 browser process, multiple MuteAd
-  sources may receive the same browser audio; mute duplicate sources in the OBS mixer.
+- **Audio:** by default only one representative source per environment outputs audio, and
+  the source actually playing audio is preferred automatically. Enable "Use isolated audio
+  (separate volume)" at the bottom of a source's properties to give it its own volume bar.
 - **Filter refresh:** automatically shortly after startup and every 6 hours, plus on demand
-  with the "Update filters now" button.
+  with the "Update filters now" button. The next launch restores the binary engine cache and
+  only reparses `.txt` lists when filters change.
 - **Build & CI:** see `.github/workflows/build-windows.yml`; every push runs Rust tests,
   the cbindgen header consistency check, builds the OBS 33 SDK + plugin, and uploads
   `MuteAd-windows-x64.zip`. Pushing a `v*` tag also publishes a GitHub Release.

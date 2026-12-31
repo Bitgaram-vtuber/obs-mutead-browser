@@ -134,7 +134,10 @@ set(MUTEAD_SOURCES
 add_library(mutead MODULE ${MUTEAD_SOURCES})
 add_dependencies(mutead mutead_filter_ffi_build)
 
-set_target_properties(mutead PROPERTIES PREFIX "" OUTPUT_NAME "mutead" FOLDER "MuteAd")
+set_target_properties(mutead PROPERTIES
+	PREFIX "" OUTPUT_NAME "mutead" FOLDER "MuteAd"
+	# Safe link-time optimization for the Release plugin (MSVC /GL + /LTCG).
+	INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 
 target_compile_definitions(mutead
 	PRIVATE
@@ -145,7 +148,11 @@ target_compile_definitions(mutead
 		_WIN32_WINNT=0x0A00
 		WINVER=0x0A00)
 
-target_compile_options(mutead PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8 /permissive- /Zc:__cplusplus /EHsc /W3 /MP>)
+target_compile_options(mutead PRIVATE
+	$<$<CXX_COMPILER_ID:MSVC>:/utf-8 /permissive- /Zc:__cplusplus /EHsc /W3 /MP>
+	# Release-only size/speed: intrinsic functions, faster code, global data optimization.
+	$<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/Oi /Ot /Gw /Gy>)
+target_link_options(mutead PRIVATE $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/OPT:REF /OPT:ICF>)
 
 target_include_directories(mutead
 	PRIVATE

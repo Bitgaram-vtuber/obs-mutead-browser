@@ -49,6 +49,8 @@ constexpr const char *kKeyCosmetic = "filter_cosmetic";
 constexpr const char *kKeyCustomUrls = "filter_custom_urls";
 constexpr const char *kKeyCustomRules = "filter_custom_rules";
 constexpr const char *kKeyWhitelist = "filter_whitelist";
+constexpr const char *kKeyIsolatedAudio = "isolated_audio";
+constexpr const char *kKeyAudioProfile = "audio_profile";
 constexpr const char *kKeyReload = "mutead_reload";
 constexpr const char *kKeyInteractOpen = "mutead_interact_open";
 constexpr const char *kKeyUpdateFilters = "mutead_update_filters";
@@ -79,24 +81,47 @@ struct MuteAdSource {
 	bool transparent = true;
 	bool block_ads = true;
 	SleepMode sleep_mode = SleepMode::Auto;
+	bool isolated_audio = false;
+	std::string audio_profile;
 	bool stream_active = true;
 	bool stream_showing = true;
 	bool stream_visible = true;
 
-	// OBS graphics thread only.
-	gs_texture_t *texture = nullptr;
-	uint32_t texture_slot = 0;
+	// OBS graphics thread only. One OBS shared texture is opened per WGC ring slot and
+	// reused for every frame that slot publishes (no per-frame open/destroy).
+	gs_texture_t *textures[WgcCapture::kSlotCount] = {};
+	HANDLE texture_handles[WgcCapture::kSlotCount] = {};
+	const WgcCapture *texture_owner = nullptr;
+	uint32_t draw_slot = 0;
 	bool has_drawing_slot = false;
 
 	// Video-thread / audio state.
 	AudioCapture audio;
+	uint32_t audio_pid = 0;
 	uint64_t last_audio_attempt_ms = 0;
 	uint64_t last_blocked_logged = 0;
+	uint32_t browser_pid_logged = 0;
 };
 
 bool IsValidVariant(const std::string &value)
 {
 	return value == "standard" || value == "unified" || value == "classic";
+}
+
+// Profile ids become part of the isolated WebView2 user-data folder name, so only a small
+// safe character set is accepted (anything else is replaced by a fresh random id).
+std::string SanitizeProfileId(const std::string &raw)
+{
+	const std::string trimmed = TrimCopy(raw);
+	if (trimmed.empty() || trimmed.size() > 64)
+		return {};
+	for (unsigned char c : trimmed) {
+		const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+				c == '_';
+		if (!ok)
+			return {};
+	}
+	return trimmed;
 }
 
 std::vector<std::string> ReadStringList(obs_data_t *settings, const char *key)
@@ -220,17 +245,24 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 	const bool transparent = obs_data_get_bool(settings, kKeyTransparent);
 	const bool block_ads = obs_data_get_bool(settings, kKeyBlockAds);
 	const SleepMode sleep_mode = ParseSleepMode(obs_data_get_string(settings, kKeySleepMode));
+	const bool isolated_audio = obs_data_get_bool(settings, kKeyIsolatedAudio);
+	const std::string raw_profile = SanitizeProfileId(obs_data_get_string(settings, kKeyAudioProfile));
+	std::string audio_profile = raw_profile;
 
 	bool url_changed = false;
 	bool size_changed = false;
 	bool fps_changed = false;
 	bool css_changed = false;
+	bool isolated_changed = false;
 	{
 		std::lock_guard<std::mutex> lock(data->settings_m);
+		if (audio_profile.empty())
+			audio_profile = data->audio_profile.empty() ? NewProfileId() : data->audio_profile;
 		url_changed = data->url != url;
 		size_changed = data->width != width || data->height != height;
 		fps_changed = data->fps_limit != fps;
 		css_changed = data->custom_css != css;
+		isolated_changed = data->isolated_audio != isolated_audio || data->audio_profile != audio_profile;
 		data->url = url;
 		data->width = width;
 		data->height = height;
@@ -239,14 +271,18 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		data->transparent = transparent;
 		data->block_ads = block_ads;
 		data->sleep_mode = sleep_mode;
+		data->isolated_audio = isolated_audio;
+		data->audio_profile = audio_profile;
 	}
+	if (raw_profile.empty() && settings)
+		obs_data_set_string(settings, kKeyAudioProfile, audio_profile.c_str());
 
 	WebViewRuntime &runtime = WebViewRuntime::Instance();
 	if (initial) {
 		// Queued before the following setters on the WebView2 UI thread.
 		const uint64_t id = data->session_id;
 		std::shared_ptr<CaptureSlot> slot = data->slot;
-		runtime.CreateSession(id, width, height, fps, url, data->shared,
+		runtime.CreateSession(id, width, height, fps, url, data->shared, isolated_audio, audio_profile,
 				      [slot, id](uint64_t session_id, HWND, std::shared_ptr<WgcCapture> capture) {
 					      if (!slot || session_id != id)
 						      return;
@@ -258,6 +294,19 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		runtime.SetSleepMode(id, sleep_mode);
 		if (!css.empty())
 			runtime.SetCustomCss(id, css);
+	} else if (isolated_changed) {
+		// Switching between the shared and an isolated environment recreates the controller;
+		// re-apply every setting to the fresh session afterwards.
+		const uint64_t id = data->session_id;
+		runtime.SetIsolatedAudio(id, isolated_audio, audio_profile);
+		if (url_changed)
+			runtime.SetUrl(id, url);
+		runtime.SetSize(id, width, height);
+		runtime.SetFpsLimit(id, fps);
+		runtime.SetCustomCss(id, css);
+		runtime.SetTransparent(id, transparent);
+		runtime.SetBlockAds(id, block_ads);
+		runtime.SetSleepMode(id, sleep_mode);
 	} else {
 		if (url_changed)
 			runtime.SetUrl(data->session_id, url);
@@ -317,14 +366,19 @@ void SourceDestroy(void *ptr)
 	}
 
 	if (capture && data->has_drawing_slot)
-		capture->ReleaseDrawing(data->texture_slot);
+		capture->ReleaseDrawing(data->draw_slot);
 
-	if (data->texture) {
-		obs_enter_graphics();
-		gs_texture_destroy(data->texture);
-		obs_leave_graphics();
-		data->texture = nullptr;
+	obs_enter_graphics();
+	for (uint32_t i = 0; i < WgcCapture::kSlotCount; ++i) {
+		if (data->textures[i]) {
+			gs_texture_destroy(data->textures[i]);
+			data->textures[i] = nullptr;
+		}
+		data->texture_handles[i] = nullptr;
 	}
+	obs_leave_graphics();
+	data->texture_owner = nullptr;
+	data->has_drawing_slot = false;
 	capture.reset();
 	delete data;
 }
@@ -409,8 +463,8 @@ void SourceVideoTick(void *ptr, float seconds)
 	if (!data)
 		return;
 
-	// Pick up a new WGC frame and open its shared texture. Nothing is copied when the
-	// producer has not published a new frame (dirty-frame optimisation).
+	// Pick up a new WGC frame. OBS opens each shared texture slot once and reuses it across
+	// frames; nothing is copied or re-opened when the producer published no new frame.
 	std::shared_ptr<WgcCapture> capture;
 	{
 		std::lock_guard<std::mutex> lock(data->slot->mutex);
@@ -419,26 +473,49 @@ void SourceVideoTick(void *ptr, float seconds)
 	if (capture) {
 		uint32_t slot = 0;
 		uint64_t sequence = 0;
-		if (capture->AcquireLatest(slot, sequence)) {
+		if (capture->AcquireLatest(slot, sequence) && slot < WgcCapture::kSlotCount) {
 			HANDLE shared_handle = capture->SlotSharedHandle(slot);
 			if (shared_handle) {
-				gs_texture_t *opened = nullptr;
-				obs_enter_graphics();
-				opened = gs_texture_open_shared(static_cast<uint32_t>(
-					reinterpret_cast<uintptr_t>(shared_handle)));
-				if (opened) {
-					const uint32_t old_slot = data->texture_slot;
+				if (data->texture_owner != capture.get()) {
+					// Recreated WebView2 session: drop OBS wrappers of the old capture.
+					obs_enter_graphics();
+					for (uint32_t i = 0; i < WgcCapture::kSlotCount; ++i) {
+						if (data->textures[i]) {
+							gs_texture_destroy(data->textures[i]);
+							data->textures[i] = nullptr;
+						}
+						data->texture_handles[i] = nullptr;
+					}
+					obs_leave_graphics();
+					data->texture_owner = capture.get();
+					data->has_drawing_slot = false;
+				}
+				if (data->textures[slot] && data->texture_handles[slot] != shared_handle) {
+					// WGC recreated its slots (resize): re-open this slot's handle.
+					obs_enter_graphics();
+					gs_texture_destroy(data->textures[slot]);
+					data->textures[slot] = nullptr;
+					obs_leave_graphics();
+				}
+				if (!data->textures[slot]) {
+					obs_enter_graphics();
+					gs_texture_t *opened = gs_texture_open_shared(
+						static_cast<uint32_t>(reinterpret_cast<uintptr_t>(shared_handle)));
+					obs_leave_graphics();
+					if (opened) {
+						data->textures[slot] = opened;
+						data->texture_handles[slot] = shared_handle;
+					}
+				}
+				if (data->textures[slot]) {
+					const uint32_t old_slot = data->draw_slot;
 					const bool had_old = data->has_drawing_slot;
-					if (data->texture)
-						gs_texture_destroy(data->texture);
-					if (had_old)
-						capture->ReleaseDrawing(old_slot);
-					data->texture = opened;
-					data->texture_slot = slot;
+					data->draw_slot = slot;
 					data->has_drawing_slot = true;
+					if (had_old && old_slot != slot)
+						capture->ReleaseDrawing(old_slot);
 					capture->CommitDrawing(slot);
 				}
-				obs_leave_graphics();
 			}
 		}
 	}
@@ -455,28 +532,50 @@ void SourceVideoTick(void *ptr, float seconds)
 		}
 	}
 
-	// Process-loopback audio of the shared browser process. Started lazily once the PID is
-	// known; failures (for example no audio endpoint) are retried at most every 5 seconds.
-	const uint32_t browser_pid = WebViewRuntime::Instance().BrowserProcessId();
-	if (browser_pid != 0 && !data->audio.IsRunning()) {
-		const uint64_t now = GetTickCount64();
-		if (data->last_audio_attempt_ms == 0 || now - data->last_audio_attempt_ms >= 5000) {
-			data->last_audio_attempt_ms = now;
-			obs_source_t *source = data->source;
-			data->audio.Start(browser_pid, [source](const float *left, const float *right,
-								uint32_t frames, uint64_t timestamp_ns) {
-				if (!source || frames == 0)
-					return;
-				struct obs_source_audio out{};
-				out.data[0] = reinterpret_cast<const uint8_t *>(left);
-				out.data[1] = reinterpret_cast<const uint8_t *>(right);
-				out.frames = frames;
-				out.speakers = SPEAKERS_STEREO;
-				out.format = AUDIO_FORMAT_FLOAT_PLANAR;
-				out.samples_per_sec = AudioCapture::kSampleRate;
-				out.timestamp = timestamp_ns;
-				obs_source_output_audio(source, &out);
-			});
+	// Audio output arbitration: within one WebView2 environment exactly one source (the
+	// elected leader: a source actually playing audio, else the first source) captures the
+	// browser process loopback. Duplicate sources never start WASAPI capture at all, and
+	// isolated-audio sources capture their own environment's browser PID.
+	if (data->shared) {
+		const bool should_output = data->shared->audio_output_enabled.load(std::memory_order_acquire);
+		const uint32_t browser_pid = data->shared->browser_pid.load(std::memory_order_acquire);
+		if (!should_output) {
+			if (data->audio.IsRunning()) {
+				data->audio.Stop();
+				data->audio_pid = 0;
+			}
+		} else if (browser_pid != 0) {
+			if (browser_pid != data->browser_pid_logged) {
+				data->browser_pid_logged = browser_pid;
+				Log(LOG_INFO, "MuteAd: 오디오 출력 소스 활성화 (PID=%u)", browser_pid);
+			}
+			if (data->audio.IsRunning() && data->audio_pid != browser_pid) {
+				data->audio.Stop();
+				data->audio_pid = 0;
+			}
+			if (!data->audio.IsRunning()) {
+				const uint64_t now = GetTickCount64();
+				if (data->last_audio_attempt_ms == 0 || now - data->last_audio_attempt_ms >= 5000) {
+					data->last_audio_attempt_ms = now;
+					data->audio_pid = browser_pid;
+					obs_source_t *source = data->source;
+					data->audio.Start(browser_pid, [source](const float *left, const float *right,
+										uint32_t frames,
+										uint64_t timestamp_ns) {
+						if (!source || frames == 0)
+							return;
+						struct obs_source_audio out{};
+						out.data[0] = reinterpret_cast<const uint8_t *>(left);
+						out.data[1] = reinterpret_cast<const uint8_t *>(right);
+						out.frames = frames;
+						out.speakers = SPEAKERS_STEREO;
+						out.format = AUDIO_FORMAT_FLOAT_PLANAR;
+						out.samples_per_sec = AudioCapture::kSampleRate;
+						out.timestamp = timestamp_ns;
+						obs_source_output_audio(source, &out);
+					});
+				}
+			}
 		}
 	}
 }
@@ -534,7 +633,10 @@ void SourceVideoRender(void *ptr, gs_effect_t *effect)
 {
 	(void)effect;
 	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
-	if (!data || !data->texture)
+	if (!data || !data->has_drawing_slot)
+		return;
+	gs_texture_t *texture = data->textures[data->draw_slot];
+	if (!texture)
 		return;
 	uint32_t draw_width = 0;
 	uint32_t draw_height = 0;
@@ -549,14 +651,14 @@ void SourceVideoRender(void *ptr, gs_effect_t *effect)
 	gs_eparam_t *image = gs_effect_get_param_by_name(default_effect, "image");
 	if (!image)
 		return;
-	gs_effect_set_texture(image, data->texture);
+	gs_effect_set_texture(image, texture);
 	// WGC/DirectComposition output is premultiplied alpha; blend accordingly so transparent
 	// backgrounds composite correctly in OBS. Draw at the configured source size so a resized
 	// native interact popup (captured at its own client size) still fills the OBS source.
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	while (gs_effect_loop(default_effect, "Draw"))
-		gs_draw_sprite(data->texture, 0, draw_width, draw_height);
+		gs_draw_sprite(texture, 0, draw_width, draw_height);
 	gs_blend_state_pop();
 }
 
@@ -599,6 +701,8 @@ void SourceGetDefaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, kKeyCustomCss, "");
 	obs_data_set_default_bool(settings, kKeyBlockAds, true);
 	obs_data_set_default_string(settings, kKeySleepMode, "auto");
+	obs_data_set_default_bool(settings, kKeyIsolatedAudio, false);
+	obs_data_set_default_string(settings, kKeyAudioProfile, NewProfileId().c_str());
 	obs_data_set_default_string(settings, kKeyVariant,
 				    IsValidVariant(filter.variant) ? filter.variant.c_str() : "standard");
 	obs_data_set_default_bool(settings, kKeyEasyList, filter.easylist);
@@ -669,6 +773,10 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 	obs_property_t *last_update = obs_properties_add_text(
 		props, kKeyLastUpdateInfo, obs_module_text("MuteAdSource.Filter.LastUpdate"), OBS_TEXT_INFO);
 	obs_property_text_set_info_type(last_update, OBS_TEXT_INFO_NORMAL);
+
+	// Advanced (bottom): the only audio option. Off = shared environment (one memory set and
+	// one shared login); On = isolated environment with its own Audio Service PID/mixer bar.
+	obs_properties_add_bool(props, kKeyIsolatedAudio, obs_module_text("MuteAdSource.IsolatedAudio"));
 
 	SetInfoDescriptions(props, data);
 	return props;

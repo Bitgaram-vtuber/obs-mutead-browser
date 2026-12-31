@@ -77,6 +77,12 @@ struct SessionShared {
 	std::atomic<int> ws_connections{0};
 	std::atomic<int> es_connections{0};
 	std::atomic<bool> audio_playing{false};
+	// Browser process ID of this session's WebView2 environment (isolated audio sources have
+	// their own environment/browser process and therefore their own PID).
+	std::atomic<uint32_t> browser_pid{0};
+	// True only for the single elected audio output source per environment. Duplicate
+	// sources in the same shared environment stay silent and skip WASAPI capture entirely.
+	std::atomic<bool> audio_output_enabled{false};
 	std::atomic<bool> page_loaded{false};
 	std::atomic<bool> suspended{false};
 	std::atomic<bool> capture_active{true};
@@ -96,16 +102,18 @@ public:
 	void Stop();
 	bool Available() const;
 	std::string BrowserVersion() const;
-	// PID of the shared WebView2 browser process (0 until known). Used for WASAPI loopback.
-	uint32_t BrowserProcessId() const;
 
 	uint64_t NextSessionId();
 
 	// All methods below are safe to call from any thread. They marshal to the UI thread.
 	// `session_id` is allocated by the caller via NextSessionId() so it can be used
 	// immediately for follow-up calls; tasks on the UI thread execute in posting order.
+	// `isolated_audio` sources use their own UserDataFolder / CoreWebView2Environment (own
+	// browser process, Audio Service PID and mixer volume); `audio_profile` is a stable
+	// per-source profile id persisted in the source settings (ignored when not isolated).
 	void CreateSession(uint64_t session_id, uint32_t width, uint32_t height, uint32_t fps_limit,
 			   const std::string &url, const std::shared_ptr<SessionShared> &shared,
+			   bool isolated_audio, const std::string &audio_profile,
 			   WindowReadyCallback on_window_ready);
 	// Tears the session down on the UI thread and waits until teardown has completed.
 	void DestroySession(uint64_t session_id);
@@ -119,6 +127,9 @@ public:
 	void SetTransparent(uint64_t session_id, bool transparent);
 	void SetBlockAds(uint64_t session_id, bool block_ads);
 	void SetCustomCss(uint64_t session_id, const std::string &custom_css);
+	// Switches the source between the shared environment and an isolated audio environment.
+	// Recreates the WebView2 controller on the new environment when the mode changes.
+	void SetIsolatedAudio(uint64_t session_id, bool isolated, const std::string &audio_profile);
 	void RefreshCosmetic(uint64_t session_id);
 	void ReloadAll();
 

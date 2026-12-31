@@ -31,7 +31,7 @@ Core i5-1340P with 16 GB RAM and Intel Iris Xe graphics, OBS Studio 33.x in port
 |---|---|---|
 | 2.1 | Start OBS with Korean UI, open Help → Log Files → View Current Log. | Log contains `[MuteAd] WebView2 Runtime <version> 사용` and `[MuteAd] 플러그인 로드 완료 (WebView2 <version>, ABI v...)`. No errors. |
 | 2.2 | Add source via `+` → source list. | Korean name `MuteAd 브라우저 (광고 차단)` appears (English UI: `MuteAd Browser (Ad-Block)`). |
-| 2.3 | Double-click the source. | Properties dialog shows URL, Width/Height, FPS limit, Transparent background, Custom CSS, Block ads, Sleep mode, Reload button, Blocked requests stats, Filter group (variant dropdown, EasyList, EasyPrivacy, Badware, popups, cosmetic, custom URLs/rules/whitelist, Update now, status/last update). |
+| 2.3 | Double-click the source. | Properties dialog shows URL, Width/Height, FPS limit, Transparent background, Custom CSS, Block ads, Sleep mode, Interact window button, Reload button, Blocked requests stats, Filter group (variant dropdown, EasyList, EasyPrivacy, Badware, popups, cosmetic, custom URLs/rules/whitelist, Update now, status/last update), and at the bottom the single checkbox `독립 오디오 사용 (별도 볼륨 조절)` / `Use isolated audio (separate volume)` (default OFF). No duplicate-audio warning text is shown. |
 | 2.4 | Add two MuteAd sources to different scenes and switch scenes. | Both work independently; log shows a single WebView2 environment created (single-flight). |
 | 2.5 | Rename/unload test: close the source and reopen properties. | No crash; source recreates cleanly. |
 
@@ -58,8 +58,9 @@ Setup: scene A contains source S; scene B is empty. Use a page that increments a
 |---|---|---|
 | 4.1 | Sleep mode = Auto. Show scene A (visible), then switch to scene B (hidden) for 10 s, then back to A. | Page is not refreshed on return: the JS counter continues from where it stopped (or stale by at most the suspended time), never resets to 0. Log (Debug) shows `절전(TrySuspend) 완료` and `절전 해제(Resume)`. |
 | 4.2 | While hidden (4.1), cut the network briefly, then return to A. | Because the page was truly suspended (no `TrySuspend` while hidden with audio/WS — see below), verify that Auto without audio/WS uses `TrySuspend` (log) and WebView2 task manager shows low CPU for the page. |
-| 4.3 | Sleep mode = Auto, page playing audio, hide the source for 15 s. | No `TrySuspend` and no `TrySuspend 완료` log for that period; audio keeps playing through the OBS mixer (audio meter moves); capture stays active (hidden only). |
-| 4.4 | Sleep mode = Auto, WebSocket/EventSource page (no audio), hide for 15 s. | Log shows capture paused; **no** `TrySuspend` call; WS messages keep flowing (counter/heartbeat in page continues). On show, capture resumes without refresh. |
+| 4.3 | Sleep mode = Auto, page playing audio, hide the source for 15 s. | Log shows capture paused + `메모리 절약(MemoryUsageTargetLevel Low)`; **no** `TrySuspend`; audio keeps playing through the OBS mixer (audio meter moves). On show, log shows `Memory 절약 해제(... Normal)` and capture resumes without refresh. |
+| 4.4 | Sleep mode = Auto, WebSocket/EventSource page (no audio), hide for 15 s. | Log shows capture paused + `MemoryUsageTargetLevel Low`; **no** `TrySuspend`; WS messages keep flowing (counter/heartbeat in page continues). On show/interact window open, `Normal` is restored and capture resumes without refresh. |
+| 4.8 | Auto mode: hide a static page (TrySuspend) → make it play audio while hidden → show → hide again. | Transitions are separate ticks: `Resume` then `Low` (never both in one transition), and `Normal` then `TrySuspend` (never mixed). No crash/deadlock. |
 | 4.5 | Sleep mode = Always, audio playing, hide. | `TrySuspend` is attempted despite audio; on show, `Resume()` without refresh. |
 | 4.6 | Sleep mode = Off. Hide and show. | No suspend/resume logs; page keeps running. |
 | 4.7 | Rapidly toggle scenes A/B 10 times in 2 s. | No crash, no deadlock, page still rendering; log does not show suspend/release errors. |
@@ -81,6 +82,7 @@ Setup: scene A contains source S; scene B is empty. Use a page that increments a
 | 5.11 | Simulate slow/invalid custom URL (e.g., `https://10.255.255.1/block.txt`). | Update completes within timeouts (≈20 s worst case) and logs a warning; UI remains responsive; existing engine snapshot is preserved. |
 | 5.12 | Custom CSS in source properties (`body { filter: hue-rotate(90deg); }`). | Style applies after page load and on reload; does not leak to other sources. |
 | 5.13 | Reload button. | Page reloads in place (count resets, visible quickly), no source re-creation. |
+| 5.14 | Restart OBS after lists are cached; then corrupt `%LocalAppData%\MuteAd\filter-cache\engine-*.bin` (truncate half) and restart again; then change a custom rule and restart. | Normal restart logs `바이너리 캐시 복원 완료` with a short restore time; corrupt cache logs fallback and rebuilds from `.txt`; changing a rule creates a new key/file and stale `engine-*.bin` is removed. |
 
 ## 6. Audio mixer integration
 
@@ -89,7 +91,8 @@ Setup: scene A contains source S; scene B is empty. Use a page that increments a
 | 6.1 | Add a source with an auto-playing audio page (Web Audio or `<audio autoplay>`), enable "Control audio via OBS" / check mixer. | MuteAd source appears in the OBS Audio Mixer; meter shows the page audio; monitor/record captures it with the video in sync (within a few tens of ms). |
 | 6.2 | Mute audio in page (set volume 0) or pause audio. | Level drops to silence; no stuck noise/DC. |
 | 6.3 | Remove the source while audio is playing. | No crash, no hang on source removal; WASAPI thread joins cleanly. |
-| 6.4 | Add two MuteAd sources (both sharing the browser process) with audio. | Known limitation documented: both sources may receive identical browser audio; muting one in the mixer leaves the other working. |
+| 6.4 | Add two MuteAd sources to pages in the shared environment; play audio in one, then in the other. | Only one representative source outputs audio (no doubled/echoed sound); the source actually playing audio is auto-selected via `IsDocumentPlayingAudioChanged` and ownership moves to it. Log shows one `오디오 출력 소스 활성화 (PID=...)` per shared browser PID. |
+| 6.6 | Enable "독립 오디오 사용 (별도 볼륨 조절)" on source B only. | Source B recreates its controller in a separate `WebView2-isolated-<profile>` environment with its own browser/Audio Service PID; two OBS mixer entries appear and their volume sliders are independent. Source A stays in the shared environment. Disabling the checkbox returns B to the shared environment; no crash. |
 | 6.5 | Restart source by toggling Block ads ON/OFF or reloading page while audio running. | Audio resumes; no permanent silence or multiplied/overlapping audio streams on a single source. |
 
 ## 7. Recovery and robustness
@@ -116,6 +119,8 @@ Take measurements with OBS 1080p60, one MuteAd source at 1280×720@30 unless sta
 | 8.5 | Source add time to first frame. | Log timestamps / visual. | First frame within ~2–3 s after source creation. |
 | 8.6 | Suspend/resume wake latency. | Toggle scenes; time until page visible. | ≤ 300 ms perceived; no white flash / refresh. |
 | 8.7 | Audio sync. | Record a page that flashes and beeps together; inspect A/V sync in a frame-accurate editor. | Within 1 frame at 60 fps (±16 ms) or better; record: `___ ms`. |
+| 8.8 | Filter parse vs binary cache restore time (real logs: `필터 목록 파싱(.txt)으로 엔진 빌드 완료` vs `바이너리 캐시 복원 완료`). | Read OBS log after cold start (no binary cache) and warm start. | Local Linux x86_64 release benchmark (3 lists, ~150k rules): `.txt` parse median 80.1 ms (min 73.8 ms) vs binary restore median 6.1 ms (min 6.1 ms), snapshot 7,085,336 bytes (~13× faster). Record Windows numbers: parse `___ ms`, restore `___ ms`. |
+| 8.9 | DLL size before/after final optimization. | Compare `mutead.dll` size in previous vs new artifact. | Before: 3,417,600 bytes (run 52873272307). After: record from latest artifact (`___ bytes`). |
 
 ## 9. Sign-off checklist
 

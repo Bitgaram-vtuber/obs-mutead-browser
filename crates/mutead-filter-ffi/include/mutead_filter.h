@@ -126,6 +126,51 @@ struct MuteAdStatus mutead_engine_clear_list_text(struct MuteAdEngine *engine, c
 struct MuteAdStatus mutead_engine_rebuild(struct MuteAdEngine *engine);
 
 /**
+ * Returns the cache fingerprint for the current configuration, custom rules and stored
+ * list texts. Free with [`mutead_string_free`].
+ *
+ * # Safety
+ * `engine` must be a live handle.
+ */
+char *mutead_engine_cache_key(struct MuteAdEngine *engine);
+
+/**
+ * Serializes the current compiled engine snapshot into a newly allocated binary buffer.
+ * On success `*out_data` / `*out_len` describe a buffer that must be released with
+ * [`mutead_buffer_free`].
+ *
+ * # Safety
+ * `engine` must be a live handle; `out_data` and `out_len` must be valid writable pointers.
+ */
+struct MuteAdStatus mutead_engine_export_snapshot(struct MuteAdEngine *engine,
+                                                  uint8_t **out_data,
+                                                  size_t *out_len);
+
+/**
+ * Releases a binary buffer returned by [`mutead_engine_export_snapshot`]. Safe with null.
+ *
+ * # Safety
+ * `data` must be null or a pointer returned by [`mutead_engine_export_snapshot`] with the
+ * matching `len`, not freed before.
+ */
+void mutead_buffer_free(uint8_t *data, size_t len);
+
+/**
+ * Restores a binary engine snapshot exported earlier. Succeeds only when `expected_key`
+ * equals the current cache key and the payload passes adblock-rust's built-in checksum and
+ * format validation. Corrupt or stale payloads leave the current snapshot untouched so the
+ * caller can fall back to reparsing the `.txt` lists.
+ *
+ * # Safety
+ * `engine` must be a live handle; `data` must point to `len` readable bytes and
+ * `expected_key` must be a valid NUL-terminated UTF-8 string.
+ */
+struct MuteAdStatus mutead_engine_restore_snapshot(struct MuteAdEngine *engine,
+                                                   const uint8_t *data,
+                                                   size_t len,
+                                                   const char *expected_key);
+
+/**
  * Evaluates a network request. Invalid or empty URLs are allowed (never blocked).
  *
  * # Safety

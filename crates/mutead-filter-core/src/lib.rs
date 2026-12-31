@@ -380,6 +380,108 @@ mod tests {
     }
 
     #[test]
+    fn binary_snapshot_roundtrip_and_corrupt_fallback() {
+        let engine = SharedEngine::new();
+        let mut config = FilterConfig::default();
+        config.easylist = false;
+        config.easyprivacy = false;
+        config.custom_rules = vec!["||rule-ads.example^".to_string()];
+        engine.configure(config.clone()).unwrap();
+        assert_eq!(engine.cache_key().unwrap().len(), 16);
+
+        // Build, export, corrupt, and verify corruption is rejected.
+        engine
+            .set_list_text("filterslists-ko-standard", "||list-ads.example^\n")
+            .unwrap();
+        engine.rebuild().unwrap();
+        let key = engine.cache_key().unwrap();
+        let bytes = engine.export_snapshot();
+        assert!(bytes.len() > 16);
+        let mut corrupt = bytes.clone();
+        let mid = corrupt.len() / 2;
+        corrupt[mid] ^= 0x5a;
+        assert!(!engine.restore_snapshot(&corrupt, &key).unwrap());
+        assert!(!engine.restore_snapshot(&[], &key).unwrap());
+        // Wrong key (stale cache) is rejected.
+        assert!(!engine.restore_snapshot(&bytes, &"0".repeat(16)).unwrap());
+        // Valid restore works and still blocks both custom-rule and list rules.
+        assert!(engine.restore_snapshot(&bytes, &key).unwrap());
+        assert!(engine
+            .check_request(
+                "https://rule-ads.example/x.js",
+                "https://site.example.org/",
+                "script",
+                "GET"
+            )
+            .blocked);
+        assert!(engine
+            .check_request(
+                "https://list-ads.example/x.js",
+                "https://site.example.org/",
+                "script",
+                "GET"
+            )
+            .blocked);
+
+        // Cache key changes when any input changes.
+        let key_before = engine.cache_key().unwrap();
+        engine
+            .set_list_text("filterslists-ko-standard", "||list-ads-v2.example^\n")
+            .unwrap();
+        let key_list = engine.cache_key().unwrap();
+        assert_ne!(key_before, key_list);
+        // A snapshot exported under the old key no longer restores after inputs changed.
+        assert!(!engine.restore_snapshot(&bytes, &key).unwrap());
+        let mut config2 = config.clone();
+        config2.custom_rules = vec!["||other-ads.example^".to_string()];
+        engine.configure(config2.clone()).unwrap();
+        let key_rules = engine.cache_key().unwrap();
+        assert_ne!(key_list, key_rules);
+        let mut config3 = config2.clone();
+        config3.whitelist = vec!["example.com".to_string()];
+        engine.configure(config3).unwrap();
+        assert_ne!(key_rules, engine.cache_key().unwrap());
+    }
+
+    #[test]
+    fn cosmetic_script_is_cached_per_host_until_filters_change() {
+        let engine = SharedEngine::new();
+        engine
+            .set_list_text("easylist", "example.com##.ad-banner\n")
+            .unwrap();
+        engine.rebuild().unwrap();
+        let first = engine.cosmetic_script("https://www.example.com/a").unwrap();
+        let second = engine.cosmetic_script("https://www.example.com/b");
+        assert_eq!(Some(first.clone()), second);
+        // Rebuild with changed cosmetic rules invalidates the cache.
+        engine
+            .set_list_text("easylist", "example.com##.ad-banner\nexample.com##.ad-box\n")
+            .unwrap();
+        engine.rebuild().unwrap();
+        let updated = engine.cosmetic_script("https://www.example.com/a").unwrap();
+        assert!(updated.contains(".ad-box"));
+        assert_ne!(first, updated);
+    }
+
+    #[test]
+    fn whitelist_matching_handles_mixed_case() {
+        let list = vec!["example.com".to_string()];
+        assert!(is_host_whitelisted("WWW.Example.COM.", &list));
+        let mut config = FilterConfig::default();
+        config.whitelist = vec!["Example.COM".to_string()];
+        let engine = SharedEngine::new();
+        engine.configure(config).unwrap();
+        assert!(!engine
+            .check_request(
+                "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+                "https://WWW.EXAMPLE.COM/page",
+                "script",
+                "GET"
+            )
+            .blocked);
+    }
+
+    #[test]
     fn realtime_hook_is_read_only_counter() {
         assert!(scripts::REALTIME_HOOK_JS.contains("mutead:realtime"));
         assert!(scripts::REALTIME_HOOK_JS.contains("WebSocket"));

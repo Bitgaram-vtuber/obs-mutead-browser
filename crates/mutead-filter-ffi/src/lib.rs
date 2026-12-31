@@ -318,6 +318,119 @@ pub extern "C" fn mutead_engine_rebuild(engine: *mut MuteAdEngine) -> MuteAdStat
     })
 }
 
+/// Returns the cache fingerprint for the current configuration, custom rules and stored
+/// list texts. Free with [`mutead_string_free`].
+///
+/// # Safety
+/// `engine` must be a live handle.
+#[no_mangle]
+pub extern "C" fn mutead_engine_cache_key(engine: *mut MuteAdEngine) -> *mut c_char {
+    run_string(|| {
+        if !engine_valid(engine) {
+            return None;
+        }
+        shared().cache_key().ok()
+    })
+}
+
+/// Serializes the current compiled engine snapshot into a newly allocated binary buffer.
+/// On success `*out_data` / `*out_len` describe a buffer that must be released with
+/// [`mutead_buffer_free`].
+///
+/// # Safety
+/// `engine` must be a live handle; `out_data` and `out_len` must be valid writable pointers.
+#[no_mangle]
+pub extern "C" fn mutead_engine_export_snapshot(
+    engine: *mut MuteAdEngine,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> MuteAdStatus {
+    run_status(|| {
+        if !engine_valid(engine) {
+            return status(MuteAdResultCode::NullHandle, "engine handle is null");
+        }
+        if out_data.is_null() || out_len.is_null() {
+            return status(MuteAdResultCode::InvalidArgument, "output pointers are null");
+        }
+        // SAFETY: caller guarantees both output pointers are valid and writable.
+        unsafe {
+            *out_data = std::ptr::null_mut();
+            *out_len = 0;
+        }
+        let bytes = shared().export_snapshot();
+        if bytes.is_empty() {
+            return status(MuteAdResultCode::CoreError, "empty snapshot");
+        }
+        let boxed = bytes.into_boxed_slice();
+        let len = boxed.len();
+        let raw = Box::into_raw(boxed) as *mut u8;
+        // SAFETY: pointers validated above.
+        unsafe {
+            *out_data = raw;
+            *out_len = len;
+        }
+        status(MuteAdResultCode::Ok, &format!("bytes={len}"))
+    })
+}
+
+/// Releases a binary buffer returned by [`mutead_engine_export_snapshot`]. Safe with null.
+///
+/// # Safety
+/// `data` must be null or a pointer returned by [`mutead_engine_export_snapshot`] with the
+/// matching `len`, not freed before.
+#[no_mangle]
+pub extern "C" fn mutead_buffer_free(data: *mut u8, len: usize) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if data.is_null() || len == 0 {
+            return;
+        }
+        // SAFETY: rebuilds the exact Box<[u8]> that was leaked in export_snapshot.
+        let slice = std::ptr::slice_from_raw_parts_mut(data, len);
+        unsafe {
+            drop(Box::from_raw(slice));
+        }
+    }));
+}
+
+/// Restores a binary engine snapshot exported earlier. Succeeds only when `expected_key`
+/// equals the current cache key and the payload passes adblock-rust's built-in checksum and
+/// format validation. Corrupt or stale payloads leave the current snapshot untouched so the
+/// caller can fall back to reparsing the `.txt` lists.
+///
+/// # Safety
+/// `engine` must be a live handle; `data` must point to `len` readable bytes and
+/// `expected_key` must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub extern "C" fn mutead_engine_restore_snapshot(
+    engine: *mut MuteAdEngine,
+    data: *const u8,
+    len: usize,
+    expected_key: *const c_char,
+) -> MuteAdStatus {
+    run_status(|| {
+        if !engine_valid(engine) {
+            return status(MuteAdResultCode::NullHandle, "engine handle is null");
+        }
+        // SAFETY: validated by caller contract.
+        let Some(key) = (unsafe { cstr_arg(expected_key) }) else {
+            return status(
+                MuteAdResultCode::InvalidArgument,
+                "expected_key is null or not valid UTF-8",
+            );
+        };
+        if data.is_null() || len == 0 {
+            return status(MuteAdResultCode::InvalidArgument, "snapshot buffer is empty");
+        }
+        // SAFETY: caller guarantees `data` is readable for `len` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        match shared().restore_snapshot(bytes, key) {
+            Ok(true) => status(MuteAdResultCode::Ok, "restored"),
+            Ok(false) => status(MuteAdResultCode::CoreError, "cache invalid or stale"),
+            Err(error) => status(MuteAdResultCode::CoreError, &error.to_string()),
+        }
+    })
+}
+
 /// Evaluates a network request. Invalid or empty URLs are allowed (never blocked).
 ///
 /// # Safety
@@ -505,6 +618,11 @@ pub extern "C" fn mutead_realtime_hook_script() -> *mut c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    // The Rust engine is process-wide, so tests that mutate its configuration must not run
+    // concurrently with each other.
+    static GLOBAL_ENGINE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn cstr(s: &str) -> CString {
         CString::new(s).unwrap()
@@ -561,6 +679,7 @@ mod tests {
 
     #[test]
     fn full_engine_lifecycle_through_c_abi() {
+        let _guard = GLOBAL_ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let engine = mutead_engine_create();
         assert!(!engine.is_null());
 
@@ -650,6 +769,73 @@ mod tests {
         let (code, message) = take_status(st);
         assert_eq!(code, 0);
         assert_eq!(message, "removed");
+
+        mutead_engine_destroy(engine);
+    }
+
+    #[test]
+    fn snapshot_cache_roundtrip_and_corrupt_fallback() {
+        let _guard = GLOBAL_ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let engine = mutead_engine_create();
+        assert!(!engine.is_null());
+        let config = cstr(r#"{"block_ads":true,"variant":"standard","easylist":false,"easyprivacy":false,"badware":false,"custom_urls":[],"custom_rules":["||snapshot-ads.example^"],"whitelist":[],"popup_block":true,"cosmetic":true}"#);
+        let (code, _) = take_status(mutead_engine_configure(engine, config.as_ptr()));
+        assert_eq!(code, 0);
+        let list_key = cstr("filterslists-ko-standard");
+        let list = cstr("||cached-ads.example^\n");
+        let (code, _) = take_status(mutead_engine_set_list_text(engine, list_key.as_ptr(), list.as_ptr()));
+        assert_eq!(code, 0);
+        let (code, _) = take_status(mutead_engine_rebuild(engine));
+        assert_eq!(code, 0);
+
+        let key = take_string(mutead_engine_cache_key(engine));
+        assert_eq!(key.len(), 16);
+        let mut data: *mut u8 = std::ptr::null_mut();
+        let mut len: usize = 0;
+        let (code, _) = take_status(mutead_engine_export_snapshot(engine, &mut data, &mut len));
+        assert_eq!(code, 0);
+        assert!(!data.is_null() && len > 0);
+
+        // Restore a truncated/corrupt copy first: must fail and leave the engine working.
+        let mut corrupt = vec![0u8; len];
+        unsafe { std::ptr::copy_nonoverlapping(data, corrupt.as_mut_ptr(), len) };
+        corrupt[len / 2] ^= 0xFF;
+        let key_c = cstr(&key);
+        let (code, _) = take_status(mutead_engine_restore_snapshot(
+            engine,
+            corrupt.as_ptr(),
+            corrupt.len(),
+            key_c.as_ptr(),
+        ));
+        assert_eq!(code, MuteAdResultCode::CoreError as i32);
+
+        // Wrong key must also be rejected.
+        let wrong = cstr("0000000000000000");
+        let (code, _) = take_status(mutead_engine_restore_snapshot(engine, data, len, wrong.as_ptr()));
+        assert_eq!(code, MuteAdResultCode::CoreError as i32);
+
+        // Valid payload restores and keeps blocking.
+        let (code, msg) = take_status(mutead_engine_restore_snapshot(engine, data, len, key_c.as_ptr()));
+        assert_eq!(code, 0);
+        assert_eq!(msg, "restored");
+        mutead_buffer_free(data, len);
+
+        let ad = cstr("https://snapshot-ads.example/a.js");
+        let page = cstr("https://site.example.org/");
+        let script = cstr("script");
+        let method = cstr("GET");
+        let hit = mutead_engine_check_request(engine, ad.as_ptr(), page.as_ptr(), script.as_ptr(), method.as_ptr());
+        assert_eq!(hit.blocked, 1);
+        let cached = cstr("https://cached-ads.example/b.js");
+        let hit = mutead_engine_check_request(engine, cached.as_ptr(), page.as_ptr(), script.as_ptr(), method.as_ptr());
+        assert_eq!(hit.blocked, 1);
+
+        // Cache key changes when configuration changes.
+        let config2 = cstr(r#"{"block_ads":true,"variant":"standard","easylist":false,"easyprivacy":false,"badware":false,"custom_urls":[],"custom_rules":["||other-ads.example^"],"whitelist":[],"popup_block":true,"cosmetic":true}"#);
+        let (code, _) = take_status(mutead_engine_configure(engine, config2.as_ptr()));
+        assert_eq!(code, 0);
+        let key2 = take_string(mutead_engine_cache_key(engine));
+        assert_ne!(key, key2);
 
         mutead_engine_destroy(engine);
     }

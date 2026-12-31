@@ -1,6 +1,6 @@
 # MuteAd Progress Checkpoint
 
-- Status: **DONE** (M1–M6 complete; CI green on OBS 33.0.3 SDK; artifact verified; OBS 33.0.3 load test passed)
+- Status: **M7 implementado — CI 검증 대기** (1차 상호작용 트랙 A+B·한글 IME는 run 52954978256에서 green; 2단계 자동 오디오·캐시·최적화 구현 완료)
 - Repository: `Bitgaram-vtuber/obs-mutead-browser` (private)
 - Last updated: 2026-12-31
 - Final build run: https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52873272307 (commit `f35d363`)
@@ -39,6 +39,65 @@
       via `OBS_PLUGINS_PATH` and logs WebView2 detection, source registration (ABI v1, Rust
       engine init) and plugin load complete. Full interactive rendering/audio/sleep checklist
       in `TEST_PLAN.md` remains for manual GUI verification.
+
+## M7 — Audio automation + final optimization (2026-12-31)
+
+Implemented on top of `e7cc42f` (Track A+B + Korean IME baseline, CI run `52954978256` green):
+
+1. **Audio auto-management & isolated audio**
+   - `WebViewRuntime` now keeps an environment map keyed by audio profile: `""` = shared
+     default (`WebView2`, one memory set + one login), each isolated source = its own
+     `CoreWebView2Environment` (`WebView2-isolated-<profile>`, profile id persisted per
+     source) with its own browser/Audio Service PID and OBS mixer volume.
+   - Per-environment audio owner is elected on `ICoreWebView2_8::IsDocumentPlayingAudioChanged`
+     (a source actually playing audio wins, most recent start first; otherwise lowest active
+     session id). Only the owner sets `audio_output_enabled` and starts WASAPI process
+     loopback; all other sources in the shared environment skip duplicate capture.
+   - Single checkbox at the bottom of properties: ko `"독립 오디오 사용 (별도 볼륨 조절)"`,
+     en `"Use isolated audio (separate volume)"`. Toggling recreates the controller on the
+     selected environment. No password saving/auto-login, no warning popups; old "mute
+     duplicate sources" guidance removed from docs/locale.
+   - Per-session browser PID stored in `SessionShared`; browser-process recovery is scoped
+     per environment (isolated browser crash does not reset the shared environment).
+2. **Filter engine binary cache** — Rust core `cache_key` / `export_snapshot` /
+   `restore_snapshot` (adblock-rust `Engine::serialize` / `deserialize` with built-in
+   checksum), FFI `mutead_engine_cache_key` / `mutead_engine_export_snapshot` /
+   `mutead_engine_restore_snapshot` / `mutead_buffer_free`, header regenerated; `FilterService`
+   stores `filter-cache\engine-<key>.bin`, validates key + payload on startup, falls back to
+   `.txt` rebuild on missing/stale/corrupt cache, removes stale `engine-*.bin`.
+3. **`WebResourceRequested` sync lightweight path** — scheme check on UTF-16 before UTF-8
+   allocation, `GET` fast path without method conversion, throttled debug logging, no
+   deferral; Rust whitelist matching is allocation-free and case-insensitive.
+4. **Cosmetic/custom CSS dedup** — Rust per-host cosmetic cache stamped with snapshot
+   generation; session caches script per URL+generation and remembers what is already in the
+   document (DOMContentLoaded + NavigationCompleted + refresh do not re-inject).
+5. **WGC → OBS GPU path** — OBS opens each WGC ring-slot shared texture once and reuses it
+   (previously re-opened/destroyed every frame); one GPU `CopyResource`, zero CPU copies;
+   WGC frame-pool surfaces are not shareable so true zero-copy is not possible via public WGC
+   API (documented factually).
+6. **Precision sleep** — `ICoreWebView2_19::put_MemoryUsageTargetLevel(Low)` for hidden
+   audio/realtime sources in Auto (capture paused, scripts/connections alive), manual
+   `Normal` restore on show/interact; `TrySuspend`/`Resume` for other hidden sources; state
+   transitions never mix the two mechanisms in one tick (deferred via next UI task).
+7. **Safe args + release optimization** — added `--disable-breakpad`,
+   `--disable-domain-reliability`, `--disable-client-side-phishing-detection`,
+   `--disable-component-extensions-with-background-pages`, `--no-pings`,
+   `--disable-background-mode`; Rust release `opt-level=3`, thin LTO, codegen-units=1, strip
+   debuginfo; MSVC Release `/Oi /Ot /Gw /Gy` + `/GL` `/LTCG` (CMake IPO) + `/OPT:REF /OPT:ICF`.
+
+### Measurements (before/after)
+
+- **Filter parse vs binary cache restore** — local Linux x86_64 release benchmark of
+  `mutead-filter-core` with the 3 default lists (`filterslists-KO Standard` 238,868 B,
+  `EasyList` 2,285,897 B, `EasyPrivacy` 1,537,567 B, ~150,366 lines, 5 runs):
+  - `.txt` parse/rebuild median **80.1 ms** (min 73.8 ms) — before: always this path.
+  - binary snapshot restore median **6.1 ms** (min 6.1 ms), snapshot size **7,085,336 bytes**
+    (~13× faster cold start).
+  - serialize median 1.4 ms. `cargo test --workspace --locked`: 24/24 pass (21 core + 3 FFI),
+    including cache roundtrip, corruption fallback, stale key rejection, cache-key
+    sensitivity, cosmetic cache.
+- **mutead.dll size (before):** 3,417,600 bytes (artifact from run `52873272307`).
+- **mutead.dll size (after):** pending CI artifact verification.
 
 ## CI log
 

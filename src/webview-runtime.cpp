@@ -52,12 +52,18 @@ constexpr uint64_t kInteractionWakeHoldMs = 8000;
 // Browser switches: no first-run/background/sync/extension/translation/notification traffic,
 // media may autoplay without a user gesture (required for OBS browser sources), and Edge's
 // own popup blocker is disabled because MuteAd decides popups itself.
+// Additional conservative background/memory savers (none affect login, media playback,
+// transparency, input or IME): no crash reporter, no domain reliability / client-side
+// phishing lookups, no component background pages, no hyperlink auditing pings, and no
+// background apps after the last window closes.
 constexpr wchar_t kBrowserArguments[] =
 	L"--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,msEdgeTranslate,"
 	L"msEdgeSidebarV2,msEdgeCollections,msEdgeShoppingAssistant,msEdgeIdentityFRE,msUndersideButton "
 	L"--disable-background-networking --disable-component-update --disable-sync --disable-extensions "
 	L"--disable-default-apps --no-first-run --disable-notifications --disable-popup-blocking "
-	L"--autoplay-policy=no-user-gesture-required";
+	L"--autoplay-policy=no-user-gesture-required --disable-breakpad --disable-domain-reliability "
+	L"--disable-client-side-phishing-detection --disable-component-extensions-with-background-pages "
+	L"--no-pings --disable-background-mode";
 
 bool StartsWithNoCase(const std::string &text, const char *prefix)
 {
@@ -80,9 +86,38 @@ bool IsHttpLikeUrl(const std::string &url)
 	return StartsWithNoCase(url, "http://") || StartsWithNoCase(url, "https://");
 }
 
-bool IsNetworkUrl(const std::string &url)
+bool StartsWithNoCaseWide(const wchar_t *text, const wchar_t *lowercase_prefix)
 {
-	return IsHttpLikeUrl(url) || StartsWithNoCase(url, "ws://") || StartsWithNoCase(url, "wss://");
+	if (!text || !lowercase_prefix)
+		return false;
+	for (size_t i = 0; lowercase_prefix[i]; ++i) {
+		wchar_t c = text[i];
+		if (!c)
+			return false;
+		if (c >= L'A' && c <= L'Z')
+			c = static_cast<wchar_t>(c - L'A' + L'a');
+		if (c != lowercase_prefix[i])
+			return false;
+	}
+	return true;
+}
+
+// Scheme check directly on the UTF-16 URI so non-network resources never allocate UTF-8.
+bool IsNetworkUrlWide(const wchar_t *url)
+{
+	return StartsWithNoCaseWide(url, L"http://") || StartsWithNoCaseWide(url, L"https://") ||
+	       StartsWithNoCaseWide(url, L"ws://") || StartsWithNoCaseWide(url, L"wss://");
+}
+
+bool WideEqualsAscii(const wchar_t *text, const char *ascii)
+{
+	if (!text || !ascii)
+		return false;
+	for (size_t i = 0; ascii[i]; ++i) {
+		if (text[i] != static_cast<wchar_t>(static_cast<unsigned char>(ascii[i])))
+			return false;
+	}
+	return text[strlen(ascii)] == L'\0';
 }
 
 bool IsNavigableUrl(const std::string &url)
@@ -153,6 +188,7 @@ struct Session {
 	HWND host_window = nullptr;
 	uint32_t width = 0;
 	uint32_t height = 0;
+	uint32_t fps_limit = 30;
 
 	// Track A/B interaction state (UI thread only).
 	HWND popup_hwnd = nullptr;
@@ -169,6 +205,21 @@ struct Session {
 	std::vector<PendingMouseEvent> pending_mouse;
 	POINT last_mouse_point{0, 0};
 	bool has_last_mouse_point = false;
+
+	// Audio isolation / environment grouping. Empty `env_key` is the shared environment;
+	// isolated sources get their own environment keyed by their persisted profile id.
+	std::wstring env_key;
+	bool isolated_audio = false;
+	std::string audio_profile;
+	uint64_t audio_playing_since = 0;
+
+	// Cosmetic / custom CSS injection cache for the current document (avoids duplicate
+	// ExecuteScript calls on DOMContentLoaded + NavigationCompleted + refresh).
+	std::string cosmetic_url;
+	uint64_t cosmetic_generation = UINT64_MAX;
+	std::string cosmetic_script;
+	std::string cosmetic_sent;
+	std::string custom_css_sent;
 
 	// Desired/current state.
 	std::string desired_url;
@@ -191,9 +242,11 @@ struct Session {
 	ComPtr<ICoreWebView2> webview;
 	ComPtr<ICoreWebView2_3> webview3;
 	ComPtr<ICoreWebView2_8> webview8;
+	ComPtr<ICoreWebView2_19> webview19;
 
 	bool controller_ready = false;
 	bool suspending = false;
+	bool low_memory = false;
 
 	// Recovery budget (per session, 3 attempts per 60 seconds).
 	uint64_t recovery_window_start = 0;
@@ -483,7 +536,20 @@ struct WebViewRuntime::Impl {
 	std::atomic<bool> available{false};
 	std::wstring browser_version;
 	std::atomic<uint64_t> next_session_id{1};
-	std::atomic<uint32_t> browser_pid{0};
+
+	// One CoreWebView2Environment per environment key ("" = shared default profile,
+	// otherwise an isolated per-source profile). Owned by the UI thread.
+	struct EnvSlot {
+		std::wstring key;
+		std::wstring user_data_folder;
+		ComPtr<ICoreWebView2Environment> environment;
+		bool creating = false;
+		uint32_t generation = 0;
+		std::vector<uint64_t> waiters;
+		uint64_t recovery_window_start = 0;
+		uint32_t recovery_attempts = 0;
+		uint64_t audio_owner = 0;
+	};
 
 	// Written by ThreadMain before `started` is published; read by other threads afterwards.
 	HWND message_window = nullptr;
@@ -501,13 +567,8 @@ struct WebViewRuntime::Impl {
 	bool com_initialized = false;
 	std::wstring user_data_folder;
 	std::wstring realtime_hook_js;
-	ComPtr<ICoreWebView2Environment> environment;
-	bool environment_creating = false;
-	uint32_t env_generation = 0;
-	std::vector<uint64_t> env_waiters;
+	std::map<std::wstring, std::unique_ptr<EnvSlot>> envs;
 	std::map<uint64_t, std::unique_ptr<Session>> sessions;
-	uint64_t browser_recovery_window_start = 0;
-	uint32_t browser_recovery_attempts = 0;
 
 	static LRESULT CALLBACK TaskWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 	{
@@ -538,11 +599,19 @@ struct WebViewRuntime::Impl {
 	}
 
 	void CreateSessionUI(uint64_t id, uint32_t width, uint32_t height, uint32_t fps_limit, const std::string &url,
-			     const std::shared_ptr<SessionShared> &shared,
+			     const std::shared_ptr<SessionShared> &shared, bool isolated_audio,
+			     const std::string &audio_profile,
 			     WebViewRuntime::WindowReadyCallback on_window_ready);
 	void TeardownSession(Session &session);
+	EnvSlot &GetEnv(const std::wstring &key);
+	EnvSlot *FindEnv(const std::wstring &key);
+	std::wstring EnvKeyFor(const std::string &profile) const;
 	void EnsureEnvironment(uint64_t id);
 	void BeginControllerCreation(uint64_t id);
+	void RecomputeAudioOwners();
+	void RecomputeAudioOwner(EnvSlot &slot);
+	void CleanupUnusedEnvironments();
+	void RestartSessionOnEnvironment(uint64_t id);
 	void OnControllerCreated(uint64_t id, HRESULT result, ICoreWebView2CompositionController *composition);
 	void CloseController(Session *session);
 	void ApplySettings(Session *session);
@@ -556,7 +625,7 @@ struct WebViewRuntime::Impl {
 	void OnAudioPlayingChanged(uint64_t id);
 	void OnNavigationStarting(uint64_t id, ICoreWebView2NavigationStartingEventArgs *args);
 	void OnNavigationCompleted(uint64_t id, ICoreWebView2NavigationCompletedEventArgs *args);
-	void InjectPageCss(uint64_t id);
+	void InjectPageCss(uint64_t id, bool force = false);
 	void EvaluateSleep(Session *session);
 	void ResetRecovery(Session *session);
 	void UpdateBrowserProcessId();
@@ -775,9 +844,7 @@ void WebViewRuntime::Impl::ThreadMain()
 	for (auto &entry : sessions)
 		TeardownSession(*entry.second);
 	sessions.clear();
-	env_waiters.clear();
-	environment.Reset();
-	environment_creating = false;
+	envs.clear();
 	if (message_window) {
 		DestroyWindow(message_window);
 		message_window = nullptr;
@@ -790,6 +857,7 @@ void WebViewRuntime::Impl::ThreadMain()
 
 void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t height, uint32_t fps_limit,
 					   const std::string &url, const std::shared_ptr<SessionShared> &shared,
+					   bool isolated_audio, const std::string &audio_profile,
 					   WebViewRuntime::WindowReadyCallback on_window_ready)
 {
 	auto session = std::make_unique<Session>();
@@ -798,9 +866,13 @@ void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t
 	session->on_window_ready = std::move(on_window_ready);
 	session->width = std::max<uint32_t>(16, width);
 	session->height = std::max<uint32_t>(16, height);
+	session->fps_limit = fps_limit == 0 ? 60 : fps_limit;
 	session->desired_url = url;
 	session->custom_css.clear();
 	session->stream_visible = true;
+	session->isolated_audio = isolated_audio;
+	session->audio_profile = audio_profile;
+	session->env_key = isolated_audio ? EnvKeyFor(audio_profile) : std::wstring();
 
 	// Host window: hidden from the taskbar/Alt-Tab, never activated, no redirection bitmap
 	// (content is presented purely through DirectComposition), and parked off-screen.
@@ -861,6 +933,7 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	// reference alive until step (4), so the WebView2 objects can still be released in
 	// between without touching a dead device.
 	session.shared->capture_active.store(false);
+	session.shared->audio_output_enabled.store(false);
 	if (session.capture)
 		session.capture->DetachAndReleaseDevice();
 
@@ -900,20 +973,56 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	}
 }
 
+WebViewRuntime::Impl::EnvSlot &WebViewRuntime::Impl::GetEnv(const std::wstring &key)
+{
+	auto it = envs.find(key);
+	if (it != envs.end())
+		return *it->second;
+	auto slot = std::make_unique<EnvSlot>();
+	slot->key = key;
+	slot->user_data_folder =
+		key.empty() ? user_data_folder : user_data_folder + L"-isolated-" + key;
+	EnvSlot &ref = *slot;
+	envs[key] = std::move(slot);
+	return ref;
+}
+
+WebViewRuntime::Impl::EnvSlot *WebViewRuntime::Impl::FindEnv(const std::wstring &key)
+{
+	auto it = envs.find(key);
+	return it == envs.end() ? nullptr : it->second.get();
+}
+
+std::wstring WebViewRuntime::Impl::EnvKeyFor(const std::string &profile) const
+{
+	if (profile.empty())
+		return L"default";
+	return Utf8ToWide(profile);
+}
+
 void WebViewRuntime::Impl::EnsureEnvironment(uint64_t id)
 {
-	if (!FindSession(id))
+	Session *session = FindSession(id);
+	if (!session)
 		return;
-	if (environment) {
+	EnvSlot &slot = GetEnv(session->env_key);
+	if (slot.environment) {
 		BeginControllerCreation(id);
 		return;
 	}
-	if (std::find(env_waiters.begin(), env_waiters.end(), id) == env_waiters.end())
-		env_waiters.push_back(id);
-	if (environment_creating)
+	if (std::find(slot.waiters.begin(), slot.waiters.end(), id) == slot.waiters.end())
+		slot.waiters.push_back(id);
+	if (slot.creating)
 		return;
-	environment_creating = true;
-	const uint32_t generation = ++env_generation;
+	slot.creating = true;
+	const uint32_t generation = ++slot.generation;
+	const std::wstring key = slot.key;
+	const std::wstring folder = slot.user_data_folder;
+	if (!EnsureDirectory(folder))
+		Log(LOG_WARNING, "MuteAd: WebView2 사용자 데이터 폴더를 만들지 못했습니다: %s",
+		    WideToUtf8(folder).c_str());
+	if (!key.empty())
+		Log(LOG_INFO, "MuteAd: 독립 오디오 WebView2 환경 생성 (profile=%s)", WideToUtf8(key).c_str());
 
 	ComPtr<CoreWebView2EnvironmentOptions> options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
 	if (options) {
@@ -925,49 +1034,58 @@ void WebViewRuntime::Impl::EnsureEnvironment(uint64_t id)
 	}
 
 	auto handler = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-		[this, generation](HRESULT result, ICoreWebView2Environment *env) -> HRESULT {
-			if (generation != env_generation)
+		[this, key, generation](HRESULT result, ICoreWebView2Environment *env) -> HRESULT {
+			EnvSlot *current = FindEnv(key);
+			if (!current || generation != current->generation)
 				return S_OK; // stale completion after a browser-process recovery
-			environment_creating = false;
+			current->creating = false;
 			if (FAILED(result) || !env) {
 				Log(LOG_ERROR, "MuteAd: WebView2 환경 생성 실패 (%s)", HrString(result).c_str());
-				env_waiters.clear();
+				current->waiters.clear();
 				return S_OK;
 			}
-			environment = env;
-			environment_creating = false;
-			UpdateBrowserProcessId();
+			current->environment = env;
+			current->recovery_attempts = 0;
+			current->recovery_window_start = 0;
+			Log(LOG_INFO, "MuteAd: WebView2 환경 준비 완료 (profile=%s)",
+			    key.empty() ? "shared" : WideToUtf8(key).c_str());
 			std::vector<uint64_t> waiters;
-			waiters.swap(env_waiters);
+			waiters.swap(current->waiters);
 			for (uint64_t waiter : waiters) {
 				if (FindSession(waiter))
 					BeginControllerCreation(waiter);
 			}
 			return S_OK;
 		});
-	const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, user_data_folder.c_str(), options.Get(),
+	const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, folder.c_str(), options.Get(),
 								    handler.Get());
 	if (FAILED(hr)) {
 		Log(LOG_ERROR, "MuteAd: CreateCoreWebView2EnvironmentWithOptions 실패 (%s)", HrString(hr).c_str());
-		environment_creating = false;
-		env_waiters.clear();
+		EnvSlot *current = FindEnv(key);
+		if (current) {
+			current->creating = false;
+			current->waiters.clear();
+		}
 	}
 }
 
 void WebViewRuntime::Impl::BeginControllerCreation(uint64_t id)
 {
 	Session *session = FindSession(id);
-	if (!session || !environment || !session->host_window)
+	if (!session || !session->host_window)
 		return;
 	if (session->composition)
 		return;
+	EnvSlot *slot = FindEnv(session->env_key);
+	if (!slot || !slot->environment)
+		return;
 	ComPtr<ICoreWebView2Environment3> environment3;
-	if (FAILED(environment.As(&environment3)) || !environment3) {
+	if (FAILED(slot->environment.As(&environment3)) || !environment3) {
 		Log(LOG_ERROR, "MuteAd: ICoreWebView2Environment3를 사용할 수 없습니다 (WebView2 Runtime 업데이트 필요)");
 		return;
 	}
 	// Keep a per-session environment reference so teardown can release it in the required order.
-	session->env_ref = environment;
+	session->env_ref = slot->environment;
 
 	auto handler = Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
 		[this, id](HRESULT result, ICoreWebView2CompositionController *composition) -> HRESULT {
@@ -1026,12 +1144,14 @@ void WebViewRuntime::Impl::OnControllerCreated(uint64_t id, HRESULT result,
 	}
 	session->webview.As(&session->webview3);
 	session->webview.As(&session->webview8);
+	session->webview.As(&session->webview19);
 
 	ApplySettings(session);
 	RegisterEventHandlers(session);
 	UpdateBrowserProcessId();
 	session->controller_ready = true;
 	session->shared->page_loaded.store(false);
+	RecomputeAudioOwners();
 
 	session->webview->Navigate(NavigableUrlOrBlank(session->desired_url).c_str());
 	EvaluateSleep(session);
@@ -1050,6 +1170,7 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 		session->composition->put_RootVisualTarget(nullptr);
 	if (session->controller)
 		session->controller->Close();
+	session->webview19.Reset();
 	session->webview8.Reset();
 	session->webview3.Reset();
 	session->webview.Reset();
@@ -1057,9 +1178,17 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 	session->controller.Reset();
 	session->composition.Reset();
 	session->env_ref.Reset();
+	session->low_memory = false;
+	session->suspending = false;
+	session->cosmetic_url.clear();
+	session->cosmetic_generation = UINT64_MAX;
+	session->cosmetic_script.clear();
+	session->cosmetic_sent.clear();
+	session->custom_css_sent.clear();
 	if (session->shared) {
 		session->shared->page_loaded.store(false);
 		session->shared->audio_playing.store(false);
+		session->shared->audio_output_enabled.store(false);
 		session->shared->ws_connections.store(0);
 		session->shared->es_connections.store(0);
 		session->shared->suspended.store(false);
@@ -1230,8 +1359,9 @@ void WebViewRuntime::Impl::RegisterEventHandlers(Session *session)
 
 void WebViewRuntime::Impl::OnWebResourceRequested(uint64_t id, ICoreWebView2WebResourceRequestedEventArgs *args)
 {
+	// Fully synchronous: no deferral, no await, returns immediately for allowed requests.
 	Session *session = FindSession(id);
-	if (!session || !args || !session->block_ads || !environment)
+	if (!session || !args || !session->block_ads || !session->env_ref)
 		return;
 
 	ComPtr<ICoreWebView2WebResourceRequest> request;
@@ -1240,34 +1370,40 @@ void WebViewRuntime::Impl::OnWebResourceRequested(uint64_t id, ICoreWebView2WebR
 	CoTaskString uri;
 	if (FAILED(request->get_Uri(&uri.value)) || !uri.value)
 		return;
-	const std::string url = WideToUtf8(uri.value);
-	if (!IsNetworkUrl(url))
+	if (!IsNetworkUrlWide(uri.value))
+		return;
+	std::string url = WideToUtf8(uri.value);
+	if (url.empty())
 		return;
 
 	COREWEBVIEW2_WEB_RESOURCE_CONTEXT context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_OTHER;
 	args->get_ResourceContext(&context);
 	const char *type = ResourceTypeForContext(context);
 
+	// Avoid allocating a UTF-8 method string for the overwhelmingly common GET case.
+	std::string method_holder;
+	const char *method_text = "GET";
 	CoTaskString method;
-	if (FAILED(request->get_Method(&method.value)) || !method.value) {
-		if (method.value) {
-			CoTaskMemFree(method.value);
-			method.value = nullptr;
-		}
+	if (SUCCEEDED(request->get_Method(&method.value)) && method.value && !WideEqualsAscii(method.value, "GET")) {
+		method_holder = WideToUtf8(method.value);
+		if (!method_holder.empty())
+			method_text = method_holder.c_str();
 	}
-	const std::string method_text = method.value ? WideToUtf8(method.value) : std::string("GET");
 
-	if (!FilterService::Instance().ffi().CheckRequest(url, session->current_url, type, method_text.c_str()))
+	if (!FilterService::Instance().ffi().CheckRequest(url, session->current_url, type, method_text))
 		return;
 
 	ComPtr<ICoreWebView2WebResourceResponse> response;
-	const HRESULT hr = environment->CreateWebResourceResponse(nullptr, 403, L"Blocked by MuteAd",
-								   L"Content-Type: text/plain\r\n", response.GetAddressOf());
+	const HRESULT hr = session->env_ref->CreateWebResourceResponse(
+		nullptr, 403, L"Blocked by MuteAd", L"Content-Type: text/plain\r\n", response.GetAddressOf());
 	if (SUCCEEDED(hr) && response)
 		args->put_Response(response.Get());
 
-	const uint64_t count = session->shared->blocked_requests.fetch_add(1) + 1;
-	Log(LOG_DEBUG, "MuteAd: 차단 #%llu [%s] %s", static_cast<unsigned long long>(count), type, url.c_str());
+	const uint64_t count = session->shared->blocked_requests.fetch_add(1, std::memory_order_relaxed) + 1;
+	// Formatting a log line on every blocked request costs more than the match itself; only
+	// log the first few requests and periodic summaries.
+	if (count <= 5 || count % 100 == 0)
+		Log(LOG_DEBUG, "MuteAd: 차단 #%llu [%s] %s", static_cast<unsigned long long>(count), type, url.c_str());
 }
 
 void WebViewRuntime::Impl::OnNewWindowRequested(uint64_t id, ICoreWebView2NewWindowRequestedEventArgs *args)
@@ -1326,18 +1462,96 @@ void WebViewRuntime::Impl::ResetRecovery(Session *session)
 
 void WebViewRuntime::Impl::UpdateBrowserProcessId()
 {
-	// Every session shares the single WebView2 browser process, so any live webview can
-	// report its pid. Used by WASAPI process-loopback capture for the OBS audio mixer.
-	for (const auto &entry : sessions) {
-		const auto &session = entry.second;
-		if (!session || !session->webview)
+	// Each environment has its own browser process; store the PID on every session so
+	// WASAPI process-loopback capture follows the right Audio Service instance.
+	for (auto &entry : sessions) {
+		Session *session = entry.second.get();
+		if (!session || !session->webview || !session->shared)
 			continue;
 		UINT32 pid = 0;
 		if (SUCCEEDED(session->webview->get_BrowserProcessId(&pid)) && pid != 0) {
-			if (browser_pid.exchange(pid, std::memory_order_acq_rel) != pid)
-				Log(LOG_INFO, "MuteAd: WebView2 브라우저 프로세스 PID=%u", pid);
-			return;
+			const uint32_t previous =
+				session->shared->browser_pid.exchange(pid, std::memory_order_acq_rel);
+			if (previous != pid) {
+				Log(LOG_INFO, "MuteAd: WebView2 브라우저 프로세스 PID=%u (profile=%s)", pid,
+				    session->env_key.empty() ? "shared" : WideToUtf8(session->env_key).c_str());
+			}
 		}
+	}
+}
+
+void WebViewRuntime::Impl::RecomputeAudioOwner(EnvSlot &slot)
+{
+	// Exactly one source per WebView2 environment outputs audio. Prefer a source that is
+	// actually playing audio (most recently started wins); otherwise keep the lowest
+	// session id so audio is ready as soon as any page in the environment starts playing.
+	uint64_t owner = 0;
+	uint64_t owner_since = 0;
+	uint64_t fallback = 0;
+	for (auto &entry : sessions) {
+		Session *session = entry.second.get();
+		if (!session || !session->shared || session->env_key != slot.key || !session->controller_ready)
+			continue;
+		if (fallback == 0 || session->id < fallback)
+			fallback = session->id;
+		if (session->shared->audio_playing.load(std::memory_order_relaxed)) {
+			if (owner == 0 || session->audio_playing_since > owner_since) {
+				owner = session->id;
+				owner_since = session->audio_playing_since;
+			}
+		}
+	}
+	if (owner == 0)
+		owner = fallback;
+	if (owner != slot.audio_owner) {
+		slot.audio_owner = owner;
+		if (owner != 0) {
+			Log(LOG_DEBUG, "MuteAd: 오디오 대표 소스 자동 선택 (session=%llu, profile=%s)",
+			    static_cast<unsigned long long>(owner),
+			    slot.key.empty() ? "shared" : WideToUtf8(slot.key).c_str());
+		}
+	}
+	for (auto &entry : sessions) {
+		Session *session = entry.second.get();
+		if (!session || !session->shared || session->env_key != slot.key)
+			continue;
+		session->shared->audio_output_enabled.store(session->id == owner, std::memory_order_release);
+	}
+}
+
+void WebViewRuntime::Impl::RecomputeAudioOwners()
+{
+	for (auto &entry : envs)
+		RecomputeAudioOwner(*entry.second);
+}
+
+void WebViewRuntime::Impl::CleanupUnusedEnvironments()
+{
+	for (auto it = envs.begin(); it != envs.end();) {
+		EnvSlot &slot = *it->second;
+		if (slot.key.empty()) {
+			++it; // the shared default environment stays alive for the process lifetime
+			continue;
+		}
+		bool in_use = false;
+		for (const auto &entry : sessions) {
+			if (entry.second && entry.second->env_key == slot.key) {
+				in_use = true;
+				break;
+			}
+		}
+		if (in_use) {
+			++it;
+			continue;
+		}
+		// Invalidate pending callbacks and release the environment so the isolated browser
+		// process can exit. The profile folder is kept so logins persist.
+		++slot.generation;
+		slot.environment.Reset();
+		slot.creating = false;
+		slot.waiters.clear();
+		slot.audio_owner = 0;
+		it = envs.erase(it);
 	}
 }
 
@@ -1349,29 +1563,36 @@ void WebViewRuntime::Impl::RecoverSession(uint64_t id, COREWEBVIEW2_PROCESS_FAIL
 	const uint64_t now = GetTickCount64();
 
 	if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
-		// The browser process is shared by every session: rebuild the environment and all
-		// controllers together, bounded to 3 recoveries per 60 seconds.
-		if (browser_recovery_window_start == 0 || now - browser_recovery_window_start > kRecoveryWindowMs) {
-			browser_recovery_window_start = now;
-			browser_recovery_attempts = 0;
+		// A browser process belongs to one environment: rebuild only that environment and
+		// its controllers, bounded to 3 recoveries per 60 seconds.
+		EnvSlot *slot = FindEnv(session->env_key);
+		if (!slot)
+			return;
+		if (slot->recovery_window_start == 0 || now - slot->recovery_window_start > kRecoveryWindowMs) {
+			slot->recovery_window_start = now;
+			slot->recovery_attempts = 0;
 		}
-		if (browser_recovery_attempts >= kMaxRecoveriesPerWindow) {
+		if (slot->recovery_attempts >= kMaxRecoveriesPerWindow) {
 			Log(LOG_ERROR, "MuteAd: 브라우저 프로세스 복구 상한(3회/60초) 도달 — 자동 복구를 중단합니다.");
 			return;
 		}
-		++browser_recovery_attempts;
+		++slot->recovery_attempts;
 		session->shared->recoveries.fetch_add(1);
 
+		const std::wstring env_key = session->env_key;
 		std::vector<uint64_t> ids;
 		ids.reserve(sessions.size());
-		for (const auto &entry : sessions)
-			ids.push_back(entry.first);
+		for (const auto &entry : sessions) {
+			Session *target = entry.second.get();
+			if (target && target->env_key == env_key)
+				ids.push_back(entry.first);
+		}
 
 		// Invalidate any in-flight environment creation from the dead browser process.
-		++env_generation;
-		environment.Reset();
-		environment_creating = false;
-		env_waiters.clear();
+		++slot->generation;
+		slot->environment.Reset();
+		slot->creating = false;
+		slot->waiters.clear();
 		for (uint64_t other : ids) {
 			Session *target = FindSession(other);
 			if (!target)
@@ -1379,6 +1600,7 @@ void WebViewRuntime::Impl::RecoverSession(uint64_t id, COREWEBVIEW2_PROCESS_FAIL
 			CloseController(target);
 			EnsureEnvironment(other);
 		}
+		RecomputeAudioOwners();
 		return;
 	}
 
@@ -1424,7 +1646,15 @@ void WebViewRuntime::Impl::OnAudioPlayingChanged(uint64_t id)
 		return;
 	BOOL playing = FALSE;
 	if (SUCCEEDED(session->webview8->get_IsDocumentPlayingAudio(&playing))) {
-		session->shared->audio_playing.store(playing != FALSE);
+		const bool now_playing = playing != FALSE;
+		const bool was_playing = session->shared->audio_playing.exchange(now_playing, std::memory_order_acq_rel);
+		if (now_playing) {
+			if (!was_playing)
+				session->audio_playing_since = GetTickCount64();
+		} else {
+			session->audio_playing_since = 0;
+		}
+		RecomputeAudioOwners();
 		EvaluateSleep(session);
 	}
 }
@@ -1443,6 +1673,13 @@ void WebViewRuntime::Impl::OnNavigationStarting(uint64_t id, ICoreWebView2Naviga
 	session->shared->ws_connections.store(0);
 	session->shared->es_connections.store(0);
 	session->shared->audio_playing.store(false);
+	session->audio_playing_since = 0;
+	session->cosmetic_url.clear();
+	session->cosmetic_generation = UINT64_MAX;
+	session->cosmetic_script.clear();
+	session->cosmetic_sent.clear();
+	session->custom_css_sent.clear();
+	RecomputeAudioOwners();
 }
 
 void WebViewRuntime::Impl::OnNavigationCompleted(uint64_t id, ICoreWebView2NavigationCompletedEventArgs *args)
@@ -1459,7 +1696,7 @@ void WebViewRuntime::Impl::OnNavigationCompleted(uint64_t id, ICoreWebView2Navig
 	EvaluateSleep(session);
 }
 
-void WebViewRuntime::Impl::InjectPageCss(uint64_t id)
+void WebViewRuntime::Impl::InjectPageCss(uint64_t id, bool force)
 {
 	Session *session = FindSession(id);
 	if (!session || !session->webview)
@@ -1468,22 +1705,43 @@ void WebViewRuntime::Impl::InjectPageCss(uint64_t id)
 	auto ignore = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
 		[](HRESULT, LPCWSTR) -> HRESULT { return S_OK; });
 
-	// Minimal cosmetic CSS (selector hiding) computed by the Rust core for this URL.
-	const std::string cosmetic = FilterService::Instance().ffi().CosmeticScript(session->current_url);
-	if (!cosmetic.empty()) {
-		const std::wstring script = Utf8ToWide(cosmetic);
-		session->webview->ExecuteScript(script.c_str(), ignore.Get());
+	// Cosmetic CSS: compute only when the URL or filter generation changed, and inject only
+	// when the resulting script differs from what is already in this document.
+	const uint64_t generation = FilterService::Instance().ffi().Generation();
+	if (force || session->cosmetic_url != session->current_url ||
+	    session->cosmetic_generation != generation) {
+		session->cosmetic_url = session->current_url;
+		session->cosmetic_generation = generation;
+		session->cosmetic_script = FilterService::Instance().ffi().CosmeticScript(session->current_url);
+	}
+	if (session->cosmetic_script != session->cosmetic_sent) {
+		if (!session->cosmetic_script.empty()) {
+			const std::wstring script = Utf8ToWide(session->cosmetic_script);
+			session->webview->ExecuteScript(script.c_str(), ignore.Get());
+		} else if (!session->cosmetic_sent.empty()) {
+			session->webview->ExecuteScript(
+				L"(function(){try{var e=document.getElementById('mutead-cosmetic');if(e){e.remove();}}catch(x){}})();",
+				ignore.Get());
+		}
+		session->cosmetic_sent = session->cosmetic_script;
 	}
 
-	// User custom CSS from the source properties.
-	if (!session->custom_css.empty()) {
-		std::wstring script =
-			L"(function(){try{var e=document.getElementById('mutead-custom-css');if(!e){e=document.createElement('style');"
-			L"e.id='mutead-custom-css';var h=document.head||document.documentElement;if(h){h.appendChild(e);}}"
-			L"if(e){e.textContent=\"";
-		script += JsonEscapeWide(Utf8ToWide(session->custom_css));
-		script += L"\";}}catch(x){}})();";
-		session->webview->ExecuteScript(script.c_str(), ignore.Get());
+	// User custom CSS from the source properties, also deduplicated per document.
+	if (session->custom_css != session->custom_css_sent) {
+		if (!session->custom_css.empty()) {
+			std::wstring script =
+				L"(function(){try{var e=document.getElementById('mutead-custom-css');if(!e){e=document.createElement('style');"
+				L"e.id='mutead-custom-css';var h=document.head||document.documentElement;if(h){h.appendChild(e);}}"
+				L"if(e){e.textContent=\"";
+			script += JsonEscapeWide(Utf8ToWide(session->custom_css));
+			script += L"\";}}catch(x){}})();";
+			session->webview->ExecuteScript(script.c_str(), ignore.Get());
+		} else if (!session->custom_css_sent.empty()) {
+			session->webview->ExecuteScript(
+				L"(function(){try{var e=document.getElementById('mutead-custom-css');if(e){e.remove();}}catch(x){}})();",
+				ignore.Get());
+		}
+		session->custom_css_sent = session->custom_css;
 	}
 }
 
@@ -1492,69 +1750,119 @@ void WebViewRuntime::Impl::EvaluateSleep(Session *session)
 	if (!session->controller)
 		return;
 
+	enum class SleepTarget { Awake, LowMemory, Suspend };
 	const uint64_t now = GetTickCount64();
 	const bool interacting =
 		session->popup_active || (session->interaction_wake_until != 0 && session->interaction_wake_until > now);
 	const bool hidden = !session->stream_visible;
-	bool full_suspend = false;
-	bool pause_capture = false;
+	SleepTarget target = SleepTarget::Awake;
 
 	if (interacting) {
 		// Any OBS Interact input or an open native interact window wakes the session
 		// immediately and keeps both WebView2 and WGC capture alive until the hold expires.
-		full_suspend = false;
-		pause_capture = false;
+		target = SleepTarget::Awake;
 	} else if (hidden) {
 		switch (session->sleep_mode) {
 		case SleepMode::Always:
 			// Always full sleep when hidden, regardless of audio or realtime connections.
-			full_suspend = true;
-			pause_capture = true;
+			target = SleepTarget::Suspend;
 			break;
 		case SleepMode::Off:
+			target = SleepTarget::Awake;
 			break;
 		case SleepMode::Auto: {
-			const bool audio = session->shared->audio_playing.load();
-			const bool realtime = session->shared->ws_connections.load() > 0 ||
-					      session->shared->es_connections.load() > 0;
-			if (audio) {
-				// Never sleep while the page is playing audio.
-				full_suspend = false;
-				pause_capture = false;
-			} else if (realtime) {
-				// WebSocket/EventSource page: stop WGC capture only, skip TrySuspend,
-				// keep the page visible and running without refreshing.
-				full_suspend = false;
-				pause_capture = true;
+			const bool audio = session->shared->audio_playing.load(std::memory_order_relaxed);
+			const bool realtime = session->shared->ws_connections.load(std::memory_order_relaxed) > 0 ||
+					      session->shared->es_connections.load(std::memory_order_relaxed) > 0;
+			if (audio || realtime) {
+				// TrySuspend would freeze playback/live connections, so keep the page
+				// running and only lower its memory target level (ICoreWebView2_19).
+				// Runtimes without ICoreWebView2_19 keep the old awake fallback.
+				target = session->webview19 ? SleepTarget::LowMemory : SleepTarget::Awake;
 			} else {
-				full_suspend = true;
-				pause_capture = true;
+				target = SleepTarget::Suspend;
 			}
 			break;
 		}
 		}
 	}
 
+	const bool pause_capture = target != SleepTarget::Awake;
 	if (session->capture)
 		session->capture->SetEnabled(!pause_capture);
 	session->shared->capture_active.store(!pause_capture);
 
-	if (!full_suspend) {
-		if (session->shared->suspended.load()) {
+	auto set_memory_level = [&](bool low) {
+		if (!session->webview19)
+			return;
+		session->webview19->put_MemoryUsageTargetLevel(
+			low ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+	};
+
+	if (target == SleepTarget::Awake) {
+		if (session->shared->suspended.load(std::memory_order_acquire)) {
 			if (session->webview3)
 				session->webview3->Resume();
-			session->shared->suspended.store(false);
+			session->shared->suspended.store(false, std::memory_order_release);
 			Log(LOG_DEBUG, "MuteAd: WebView2 절전 해제(Resume)");
+		}
+		if (session->low_memory) {
+			set_memory_level(false);
+			session->low_memory = false;
+			Log(LOG_DEBUG, "MuteAd: WebView2 메모리 절약 해제(MemoryUsageTargetLevel Normal)");
 		}
 		session->controller->put_IsVisible(TRUE);
 		session->suspending = false;
 		return;
 	}
 
+	if (target == SleepTarget::LowMemory) {
+		// Never mix Resume/TrySuspend with the memory target level in the same transition:
+		// a suspended session is resumed first and the low-memory state is applied on the
+		// next UI tick.
+		if (session->shared->suspended.load(std::memory_order_acquire)) {
+			if (session->webview3)
+				session->webview3->Resume();
+			session->shared->suspended.store(false, std::memory_order_release);
+			Log(LOG_DEBUG, "MuteAd: WebView2 절전 해제(Resume) — 다음 틱에 메모리 절약 적용");
+			const uint64_t id = session->id;
+			PostTask([this, id] {
+				Session *current = FindSession(id);
+				if (current)
+					EvaluateSleep(current);
+			});
+			return;
+		}
+		if (session->suspending)
+			return; // TrySuspend is in flight; its completion re-evaluates.
+		session->controller->put_IsVisible(TRUE);
+		if (session->webview19 && !session->low_memory) {
+			set_memory_level(true);
+			session->low_memory = true;
+			Log(LOG_DEBUG, "MuteAd: WebView2 메모리 절약(MemoryUsageTargetLevel Low)");
+		}
+		return;
+	}
+
+	// target == Suspend. A low-memory session is first restored to Normal in this
+	// transition and TrySuspend runs on the following UI tick.
+	if (session->low_memory) {
+		set_memory_level(false);
+		session->low_memory = false;
+		const uint64_t id = session->id;
+		PostTask([this, id] {
+			Session *current = FindSession(id);
+			if (current)
+				EvaluateSleep(current);
+		});
+		return;
+	}
+
 	// Full sleep: hide the WebView from composition, then TrySuspend. On wake the page is
 	// resumed with Resume() and capture restarts — never by refreshing the page.
 	session->controller->put_IsVisible(FALSE);
-	if (!session->shared->suspended.load() && !session->suspending && session->webview3) {
+	if (!session->shared->suspended.load(std::memory_order_acquire) && !session->suspending &&
+	    session->webview3) {
 		session->suspending = true;
 		const uint64_t id = session->id;
 		session->webview3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
@@ -2111,11 +2419,6 @@ std::string WebViewRuntime::BrowserVersion() const
 	return WideToUtf8(impl_->browser_version);
 }
 
-uint32_t WebViewRuntime::BrowserProcessId() const
-{
-	return impl_->browser_pid.load(std::memory_order_acquire);
-}
-
 uint64_t WebViewRuntime::NextSessionId()
 {
 	return impl_->next_session_id.fetch_add(1, std::memory_order_relaxed);
@@ -2123,13 +2426,57 @@ uint64_t WebViewRuntime::NextSessionId()
 
 void WebViewRuntime::CreateSession(uint64_t session_id, uint32_t width, uint32_t height, uint32_t fps_limit,
 				   const std::string &url, const std::shared_ptr<SessionShared> &shared,
+				   bool isolated_audio, const std::string &audio_profile,
 				   WindowReadyCallback on_window_ready)
 {
 	if (!shared || !Available())
 		return;
-	impl_->PostTask([this, session_id, width, height, fps_limit, url, shared,
+	impl_->PostTask([this, session_id, width, height, fps_limit, url, shared, isolated_audio, audio_profile,
 			 ready = std::move(on_window_ready)]() mutable {
-		impl_->CreateSessionUI(session_id, width, height, fps_limit, url, shared, std::move(ready));
+		impl_->CreateSessionUI(session_id, width, height, fps_limit, url, shared, isolated_audio, audio_profile,
+				       std::move(ready));
+	});
+}
+
+void WebViewRuntime::Impl::RestartSessionOnEnvironment(uint64_t id)
+{
+	Session *session = FindSession(id);
+	if (!session)
+		return;
+	const uint32_t width = session->width;
+	const uint32_t height = session->height;
+	const uint32_t fps_limit = session->fps_limit;
+	const std::string url = session->desired_url;
+	const bool isolated = session->isolated_audio;
+	const std::string profile = session->audio_profile;
+	std::shared_ptr<SessionShared> shared = session->shared;
+	WebViewRuntime::WindowReadyCallback callback = session->on_window_ready;
+
+	TeardownSession(*session);
+	sessions.erase(id);
+	for (auto &entry : envs) {
+		auto &waiters = entry.second->waiters;
+		waiters.erase(std::remove(waiters.begin(), waiters.end(), id), waiters.end());
+	}
+	RecomputeAudioOwners();
+	CreateSessionUI(id, width, height, fps_limit, url, shared, isolated, profile, std::move(callback));
+	CleanupUnusedEnvironments();
+}
+
+void WebViewRuntime::SetIsolatedAudio(uint64_t session_id, bool isolated, const std::string &audio_profile)
+{
+	impl_->PostTask([this, session_id, isolated, audio_profile] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session)
+			return;
+		const std::wstring env_key = isolated ? impl_->EnvKeyFor(audio_profile) : std::wstring();
+		if (session->isolated_audio == isolated && session->audio_profile == audio_profile &&
+		    session->env_key == env_key)
+			return;
+		session->isolated_audio = isolated;
+		session->audio_profile = audio_profile;
+		session->env_key = env_key;
+		impl_->RestartSessionOnEnvironment(session_id);
 	});
 }
 
@@ -2155,9 +2502,12 @@ void WebViewRuntime::DestroySession(uint64_t session_id)
 			impl_->TeardownSession(*it->second);
 			impl_->sessions.erase(it);
 		}
-		impl_->env_waiters.erase(
-			std::remove(impl_->env_waiters.begin(), impl_->env_waiters.end(), session_id),
-			impl_->env_waiters.end());
+		for (auto &entry : impl_->envs) {
+			auto &waiters = entry.second->waiters;
+			waiters.erase(std::remove(waiters.begin(), waiters.end(), session_id), waiters.end());
+		}
+		impl_->RecomputeAudioOwners();
+		impl_->CleanupUnusedEnvironments();
 		if (completion->event)
 			SetEvent(completion->event);
 	});
@@ -2285,13 +2635,13 @@ void WebViewRuntime::SetCustomCss(uint64_t session_id, const std::string &custom
 		const bool changed = session->custom_css != custom_css;
 		session->custom_css = custom_css;
 		if (changed)
-			impl_->InjectPageCss(session_id);
+			impl_->InjectPageCss(session_id, false);
 	});
 }
 
 void WebViewRuntime::RefreshCosmetic(uint64_t session_id)
 {
-	impl_->PostTask([this, session_id] { impl_->InjectPageCss(session_id); });
+	impl_->PostTask([this, session_id] { impl_->InjectPageCss(session_id, true); });
 }
 
 void WebViewRuntime::ReloadAll()

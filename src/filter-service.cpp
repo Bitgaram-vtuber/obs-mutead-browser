@@ -22,6 +22,7 @@ constexpr size_t kMaxCustomRules = 5000;
 constexpr size_t kMaxWhitelist = 500;
 constexpr auto kRefreshInterval = std::chrono::hours(6);
 constexpr int64_t kStaleAfterSeconds = 6 * 3600;
+constexpr size_t kMaxEngineCacheBytes = 256 * 1024 * 1024;
 
 struct WinHttpHandle {
 	HINTERNET handle = nullptr;
@@ -401,6 +402,80 @@ void FilterService::WriteCache(const std::string &key, const std::string &text) 
 		Log(LOG_WARNING, "필터 캐시 파일을 쓰지 못했습니다: %s", key.c_str());
 }
 
+std::wstring FilterService::EngineCachePath(const std::string &key) const
+{
+	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	return dir + L"\\engine-" + Utf8ToWide(key) + L".bin";
+}
+
+void FilterService::RemoveOtherEngineCaches(const std::wstring &keep_path) const
+{
+	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	WIN32_FIND_DATAW data{};
+	HANDLE find = FindFirstFileW((dir + L"\\engine-*.bin").c_str(), &data);
+	if (find == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		const std::wstring full = dir + L"\\" + data.cFileName;
+		if (full != keep_path)
+			DeleteFileW(full.c_str());
+	} while (FindNextFileW(find, &data));
+	FindClose(find);
+}
+
+bool FilterService::TryRestoreEngineCache(const std::string &key)
+{
+	if (key.empty())
+		return false;
+	const std::wstring path = EngineCachePath(key);
+	std::string bytes;
+	if (!ReadTextFile(path, bytes, kMaxEngineCacheBytes) || bytes.empty())
+		return false;
+	const auto start = std::chrono::steady_clock::now();
+	std::lock_guard<std::mutex> lock(engine_m_);
+	const bool ok = ffi_.RestoreSnapshot(bytes, key);
+	const auto elapsed_ms =
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+	if (ok) {
+		Log(LOG_INFO, "MuteAd: 필터 엔진 바이너리 캐시 복원 완료 (%lld ms, %zu bytes)",
+		    static_cast<long long>(elapsed_ms), bytes.size());
+		return true;
+	}
+	Log(LOG_WARNING, "MuteAd: 필터 엔진 바이너리 캐시가 손상되었거나 오래되어 .txt 재파싱으로 전환합니다");
+	DeleteFileW(path.c_str());
+	return false;
+}
+
+void FilterService::SaveEngineCache(const std::string &key) const
+{
+	if (key.empty())
+		return;
+	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	if (!EnsureDirectory(dir)) {
+		Log(LOG_WARNING, "필터 캐시 디렉터리를 만들지 못했습니다");
+		return;
+	}
+	std::string bytes;
+	{
+		std::lock_guard<std::mutex> lock(engine_m_);
+		if (!ffi_.ExportSnapshot(bytes)) {
+			Log(LOG_WARNING, "필터 엔진 스냅샷 직렬화 실패");
+			return;
+		}
+	}
+	const auto start = std::chrono::steady_clock::now();
+	const std::wstring path = EngineCachePath(key);
+	if (!WriteTextFile(path, bytes)) {
+		Log(LOG_WARNING, "필터 엔진 바이너리 캐시를 쓰지 못했습니다");
+		return;
+	}
+	RemoveOtherEngineCaches(path);
+	const auto elapsed_ms =
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+	Log(LOG_INFO, "MuteAd: 필터 엔진 바이너리 캐시 저장 완료 (%lld ms, %zu bytes)",
+	    static_cast<long long>(elapsed_ms), bytes.size());
+}
+
 void FilterService::Start()
 {
 	std::vector<std::string> keys_to_load;
@@ -431,11 +506,31 @@ void FilterService::Start()
 		LoadCacheIntoEngine(url);
 
 	PushConfigToEngine(snapshot);
+	std::string cache_key;
 	{
 		std::lock_guard<std::mutex> lock(engine_m_);
-		std::string message;
-		if (!ffi_.Rebuild(&message))
-			Log(LOG_ERROR, "필터 엔진 스냅샷 빌드 실패: %s", message.c_str());
+		cache_key = ffi_.CacheKey();
+	}
+	if (!TryRestoreEngineCache(cache_key)) {
+		const auto parse_start = std::chrono::steady_clock::now();
+		bool rebuilt = false;
+		{
+			std::lock_guard<std::mutex> lock(engine_m_);
+			std::string message;
+			rebuilt = ffi_.Rebuild(&message);
+			if (!rebuilt)
+				Log(LOG_ERROR, "필터 엔진 스냅샷 빌드 실패: %s", message.c_str());
+			else
+				cache_key = ffi_.CacheKey();
+		}
+		const auto parse_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+					      std::chrono::steady_clock::now() - parse_start)
+					      .count();
+		if (rebuilt) {
+			Log(LOG_INFO, "MuteAd: 필터 목록 파싱(.txt)으로 엔진 빌드 완료 (%lld ms)",
+			    static_cast<long long>(parse_ms));
+			SaveEngineCache(cache_key);
+		}
 	}
 
 	worker_ = std::thread([this] { WorkerLoop(); });
@@ -665,10 +760,26 @@ void FilterService::RefreshNow(bool force)
 	}
 
 	if (refreshed > 0) {
-		std::lock_guard<std::mutex> lock(engine_m_);
-		std::string message;
-		if (!ffi_.Rebuild(&message))
-			Log(LOG_ERROR, "필터 엔진 재빌드 실패: %s", message.c_str());
+		bool rebuilt = false;
+		std::string cache_key;
+		{
+			const auto parse_start = std::chrono::steady_clock::now();
+			std::lock_guard<std::mutex> lock(engine_m_);
+			std::string message;
+			rebuilt = ffi_.Rebuild(&message);
+			if (!rebuilt) {
+				Log(LOG_ERROR, "필터 엔진 재빌드 실패: %s", message.c_str());
+			} else {
+				cache_key = ffi_.CacheKey();
+				const auto parse_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+							      std::chrono::steady_clock::now() - parse_start)
+							      .count();
+				Log(LOG_INFO, "MuteAd: 갱신된 필터 목록 파싱(.txt) 완료 (%lld ms)",
+				    static_cast<long long>(parse_ms));
+			}
+		}
+		if (rebuilt)
+			SaveEngineCache(cache_key);
 		const std::string stamp = NowTimestamp();
 		{
 			std::lock_guard<std::mutex> lock2(settings_m_);

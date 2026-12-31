@@ -66,6 +66,10 @@ private:
 	std::wstring CachePath(const std::string &key) const;
 	bool LoadCacheIntoEngine(const std::string &key);
 	void WriteCache(const std::string &key, const std::string &text) const;
+	std::wstring EngineCachePath(const std::string &key) const;
+	bool TryRestoreEngineCache(const std::string &key);
+	void SaveEngineCache(const std::string &key) const;
+	void RemoveOtherEngineCaches(const std::wstring &keep_path) const;
 
 	struct RetryEntry {
 		std::chrono::steady_clock::time_point next_attempt{};

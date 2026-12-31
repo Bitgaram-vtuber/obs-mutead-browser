@@ -1,7 +1,10 @@
 //! Host and per-site whitelist helpers.
 
-/// Extracts the lower-cased hostname from an absolute URL, without port or userinfo.
-pub fn host_from_url(url: &str) -> Option<String> {
+/// Extracts the raw hostname slice from an absolute URL (no allocation).
+///
+/// The returned slice keeps the original casing and excludes userinfo, port and
+/// trailing dots.
+pub(crate) fn host_slice_from_url(url: &str) -> Option<&str> {
     let trimmed = url.trim();
     let scheme_end = trimmed.find("://")?;
     let scheme = &trimmed[..scheme_end];
@@ -27,18 +30,23 @@ pub fn host_from_url(url: &str) -> Option<String> {
         &host_port[..close + 2]
     } else {
         match host_port.rfind(':') {
-            Some(idx) if host_port[idx + 1..].chars().all(|c| c.is_ascii_digit()) => {
+            Some(idx) if host_port[idx + 1..].bytes().all(|b| b.is_ascii_digit()) => {
                 &host_port[..idx]
             }
             _ => host_port,
         }
     };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
     if host.is_empty() {
         None
     } else {
         Some(host)
     }
+}
+
+/// Extracts the lower-cased hostname from an absolute URL, without port or userinfo.
+pub fn host_from_url(url: &str) -> Option<String> {
+    host_slice_from_url(url).map(|host| host.to_ascii_lowercase())
 }
 
 /// Normalizes a user supplied whitelist entry into a bare lower-case domain.
@@ -94,22 +102,26 @@ pub fn normalize_domain_entry(raw: &str) -> Option<String> {
 }
 
 /// Returns true when `host` equals an entry or is a subdomain of an entry.
+///
+/// Matching is ASCII case-insensitive and allocation-free so it can run on every
+/// `WebResourceRequested` callback.
 pub fn is_host_whitelisted(host: &str, whitelist: &[String]) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
     if host.is_empty() {
         return false;
     }
+    let host_len = host.len();
     for entry in whitelist {
         let entry = entry.as_str();
-        if entry.is_empty() {
+        if entry.is_empty() || entry.len() > host_len {
             continue;
         }
-        if host == entry {
+        if host.eq_ignore_ascii_case(entry) {
             return true;
         }
-        if host.len() > entry.len() + 1
-            && host.ends_with(entry)
-            && host.as_bytes()[host.len() - entry.len() - 1] == b'.'
+        if host_len > entry.len() + 1
+            && host.as_bytes()[host_len - entry.len() - 1] == b'.'
+            && host[host_len - entry.len()..].eq_ignore_ascii_case(entry)
         {
             return true;
         }
@@ -122,8 +134,8 @@ pub fn is_url_whitelisted(url: &str, whitelist: &[String]) -> bool {
     if whitelist.is_empty() {
         return false;
     }
-    match host_from_url(url) {
-        Some(host) => is_host_whitelisted(&host, whitelist),
+    match host_slice_from_url(url) {
+        Some(host) => is_host_whitelisted(host, whitelist),
         None => false,
     }
 }
