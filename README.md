@@ -26,9 +26,9 @@
 **한국어** | [English](README.en.md)
 
 > **🌍 Hi there! Looking for English?**
-> Welcome! MuteAd was made with **streamers everywhere** in mind — not just in Korea.
-> It comes with a **full English UI (`en-US`)**, **EasyList & EasyPrivacy** ready out of the box, and support for your own custom filter URLs.
-> Feel right at home and jump into our friendly English guide here: **[Read README.en.md →](README.en.md)**
+> Welcome! I'm a Korean developer, so this main page starts in Korean—thanks for understanding!
+> That said, MuteAd was made with **streamers everywhere** in mind: a **full English UI (`en-US`)**, **EasyList & EasyPrivacy**, and custom filter URLs are built right in.
+> Feel right at home and jump into the English guide here: **[Read README.en.md →](README.en.md)**
 
 [왜 만들었나요?](#-왜-만들었나요) · [다른 방법과 비교](#-다른-방법과-뭐가-좋나요) · [기능 하나하나 소개](#-기능-하나하나-소개) · [솔직한 개발기](#-솔직한-개발자-이야기--어쩔-수-없었어요) · [설치법](#-설치-방법-처음-까는-분도-그대로-따라-하세요) · [FAQ](#-자주-묻는-질문-FAQ) · [출처·라이선스·감사](#-출처--라이선스--진심으로-감사한-분들)
 
