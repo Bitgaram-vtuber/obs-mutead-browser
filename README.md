@@ -6,12 +6,12 @@
 > **광고·트래커는 뜨기도 전에 컷, 한글 입력은 네이티브로 깔끔하게, 안 쓸 땐 알아서 절전까지** 해 주는
 > OBS Studio 33.x용 무료·오픈소스 플러그인입니다.
 
-![Platform](https://img.shields.io/badge/Windows-x64-0078D6?logo=windows)
-![OBS Studio](https://img.shields.io/badge/OBS%20Studio-33.0.3%2B%20(33.x)-302E31?logo=obsstudio)
-![Engine](https://img.shields.io/badge/WebView2%20%2B-adblock--rust-F74C00)
-![License](https://img.shields.io/badge/License-0BSD-2EA043)
+![Platform](https://img.shields.io/badge/Windows-x64-18181B?style=flat-square&logo=windows&logoColor=white&labelColor=27272A)
+![OBS Studio](https://img.shields.io/badge/OBS_Studio-33.0.3%2B-18181B?style=flat-square&logo=obsstudio&logoColor=white&labelColor=27272A)
+![Engine](https://img.shields.io/badge/Engine-WebView2_%2B_adblock--rust-18181B?style=flat-square&logo=rust&logoColor=white&labelColor=27272A)
+![License](https://img.shields.io/badge/License-0BSD-18181B?style=flat-square&labelColor=27272A)
 
-**🇰🇷 한국어** | [🇺🇸 English](README.en.md)
+**한국어** | [English](README.en.md)
 
 > **🌍 Looking for English?**
 > MuteAd is designed for **global streamers too** — full English UI (`en-US`), EasyList/EasyPrivacy, and custom filter URLs are built right in.
