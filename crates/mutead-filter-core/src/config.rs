@@ -19,10 +19,10 @@ pub const MAX_LIST_KEY_LEN: usize = 2_048;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ListVariant {
-    /// Default variant.
-    #[default]
+    /// Standard variant (Korean-language sites only).
     Standard,
-    /// Unified variant.
+    /// Unified variant: Standard plus major global sites such as YouTube. Default.
+    #[default]
     Unified,
     /// Classic variant.
     Classic,
@@ -58,7 +58,7 @@ impl Default for FilterConfig {
     fn default() -> Self {
         Self {
             block_ads: true,
-            variant: ListVariant::Standard,
+            variant: ListVariant::Unified,
             easylist: true,
             easyprivacy: true,
             badware: false,

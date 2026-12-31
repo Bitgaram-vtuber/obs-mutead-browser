@@ -75,7 +75,7 @@ Every control you see inside **Properties** of **`MuteAd Browser (Ad-Block)`**, 
 > **Neat detail:** even with multiple MuteAd sources, only **one** Rust filter engine runs in memory. *(Settings saved at `%APPDATA%\obs-studio\plugin_config\mutead\filter-settings.json`.)*
 
 - **`Block ads and trackers`** — master ON/OFF switch.
-- **`filterslists-KO` variant** *(choose one)*: **Standard (recommended, default ON)** · **Unified** · **Classic**
+- **`filterslists-KO` variant** *(choose one)*: **Unified (recommended, default ON)** — Korean filters plus major global sites such as YouTube · **Standard** — Korean sites only · **Classic**
 - **`EasyList` (default ON)** — classic global ad filter list.
 - **`EasyPrivacy` (default ON)** — blocks tracking scripts and analytics beacons.
 - **`uBlock Filters / Badware` (optional)** — extra protection against malicious/shady sites.
@@ -275,14 +275,14 @@ MuteAd does **not** bundle or redistribute filter lists. They are downloaded at 
 
 | List | Default | Upstream | URL |
 | --- | --- | --- | --- |
-| **filterslists-KO Standard** | ON | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin.txt` |
-| **filterslists-KO Unified** | OFF | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt` |
+| **filterslists-KO Unified** | ON (default) | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt` |
+| **filterslists-KO Standard** | OFF | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin.txt` |
 | **filterslists-KO Classic** | OFF | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-classic.txt` |
 | **EasyList** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easylist.txt` |
 | **EasyPrivacy** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easyprivacy.txt` |
 | **uBlock Filters / Badware** | OFF | [uBlock Origin (`uAssets`)](https://github.com/uBlockOrigin/uAssets) | `https://ublockorigin.github.io/uAssets/filters/badware.txt` |
 
-*(For offline first launches, only a tiny self-authored fallback list in `crates/mutead-filter-core/src/scripts.rs` is used.)*
+*(Unified, Standard and Classic are mutually exclusive choices. The default is **Unified**, which per the [official docs](https://github.com/FilteringDev/filterslists-KO) adds countermeasures for major global sites such as YouTube on top of the Standard rules. For offline first launches, only a tiny self-authored fallback list in `crates/mutead-filter-core/src/scripts.rs` is used.)*
 
 ### Heartfelt Thanks 🙏
 

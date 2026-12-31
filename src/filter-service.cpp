@@ -171,11 +171,12 @@ bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error
 
 const char *KeyForVariant(const std::string &variant)
 {
-	if (variant == "unified")
-		return "filterslists-ko-unified";
+	if (variant == "standard")
+		return "filterslists-ko-standard";
 	if (variant == "classic")
 		return "filterslists-ko-classic";
-	return "filterslists-ko-standard";
+	// Unified is the default variant.
+	return "filterslists-ko-unified";
 }
 
 bool IsBuiltinSelected(const BuiltinFilterList &list, const GlobalFilterSettings &settings)
@@ -249,7 +250,7 @@ void FilterService::LoadSettingsLocked()
 	if (!data)
 		return;
 
-	obs_data_set_default_string(data, "variant", "standard");
+	obs_data_set_default_string(data, "variant", "unified");
 	obs_data_set_default_bool(data, "easylist", true);
 	obs_data_set_default_bool(data, "easyprivacy", true);
 	obs_data_set_default_bool(data, "badware", false);
@@ -300,7 +301,7 @@ GlobalFilterSettings FilterService::Sanitize(const GlobalFilterSettings &raw) co
 {
 	GlobalFilterSettings out = raw;
 	if (out.variant != "standard" && out.variant != "unified" && out.variant != "classic")
-		out.variant = "standard";
+		out.variant = "unified";
 
 	std::vector<std::string> urls;
 	for (const auto &item : raw.custom_urls) {

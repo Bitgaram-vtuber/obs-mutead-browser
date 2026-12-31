@@ -38,7 +38,7 @@ mod tests {
     fn default_config_matches_requirements() {
         let config = FilterConfig::default();
         assert!(config.block_ads);
-        assert_eq!(config.variant, ListVariant::Standard);
+        assert_eq!(config.variant, ListVariant::Unified);
         assert!(config.easylist);
         assert!(config.easyprivacy);
         assert!(!config.badware);
@@ -63,20 +63,28 @@ mod tests {
             assert!(list.url.contains("filterslists-ko") || !list.key.starts_with("filterslists-ko"));
         }
         let keys = lists::selected_builtin_keys(&FilterConfig::default());
-        assert_eq!(keys, vec!["filterslists-ko-standard", "easylist", "easyprivacy"]);
+        assert_eq!(keys, vec!["filterslists-ko-unified", "easylist", "easyprivacy"]);
+        // The default variant's URL is the official filterslists-KO Unified build.
+        let variant = lists::variant_list(FilterConfig::default().variant);
+        assert_eq!(variant.key, "filterslists-ko-unified");
+        assert_eq!(
+            variant.url,
+            "https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt"
+        );
     }
 
     #[test]
     fn variants_are_mutually_exclusive() {
         let mut config = FilterConfig::default();
-        config.variant = ListVariant::Unified;
+        config.variant = ListVariant::Standard;
         let keys = lists::selected_builtin_keys(&config);
         assert_eq!(keys.iter().filter(|k| k.starts_with("filterslists-ko")).count(), 1);
-        assert!(keys.contains(&"filterslists-ko-unified"));
+        assert!(keys.contains(&"filterslists-ko-standard"));
         config.variant = ListVariant::Classic;
         let keys = lists::selected_builtin_keys(&config);
         assert!(keys.contains(&"filterslists-ko-classic"));
         assert!(!keys.contains(&"filterslists-ko-standard"));
+        assert!(!keys.contains(&"filterslists-ko-unified"));
     }
 
     #[test]
@@ -103,7 +111,7 @@ mod tests {
         let engine = SharedEngine::new();
         engine
             .set_list_text(
-                "filterslists-ko-standard",
+                "filterslists-ko-unified",
                 "||ads.example.test^\n||tracker.example.test^$third-party\n",
             )
             .unwrap();
@@ -136,19 +144,19 @@ mod tests {
     fn only_selected_variant_is_active() {
         let engine = SharedEngine::new();
         engine
-            .set_list_text("filterslists-ko-standard", "||standard-ads.test^")
+            .set_list_text("filterslists-ko-unified", "||unified-ads.test^")
             .unwrap();
         engine
             .set_list_text("filterslists-ko-classic", "||classic-ads.test^")
             .unwrap();
+        // The default configuration selects Unified, so only its rules may be active.
         let mut config = FilterConfig::default();
         config.easylist = false;
         config.easyprivacy = false;
-        config.variant = ListVariant::Standard;
         engine.configure(config).unwrap();
         assert!(engine
             .check_request(
-                "https://standard-ads.test/a",
+                "https://unified-ads.test/a",
                 "https://site.example.org/",
                 "script",
                 "GET"
@@ -163,7 +171,7 @@ mod tests {
             )
             .blocked);
         let stats = engine.stats_json();
-        assert!(stats.contains("\"active_lists\":[\"filterslists-ko-standard\""));
+        assert!(stats.contains("\"active_lists\":[\"filterslists-ko-unified\""));
     }
 
     #[test]
@@ -375,7 +383,11 @@ mod tests {
     fn stats_json_is_valid_json() {
         let engine = SharedEngine::new();
         let stats: serde_json::Value = serde_json::from_str(&engine.stats_json()).unwrap();
-        assert_eq!(stats["variant_list"], "filterslists-KO Standard");
+        assert_eq!(stats["variant_list"], "filterslists-KO Unified");
+        assert_eq!(
+            stats["variant_url"],
+            "https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt"
+        );
         assert_eq!(stats["fallback_included"], true);
     }
 
@@ -391,7 +403,7 @@ mod tests {
 
         // Build, export, corrupt, and verify corruption is rejected.
         engine
-            .set_list_text("filterslists-ko-standard", "||list-ads.example^\n")
+            .set_list_text("filterslists-ko-unified", "||list-ads.example^\n")
             .unwrap();
         engine.rebuild().unwrap();
         let key = engine.cache_key().unwrap();
@@ -426,7 +438,7 @@ mod tests {
         // Cache key changes when any input changes.
         let key_before = engine.cache_key().unwrap();
         engine
-            .set_list_text("filterslists-ko-standard", "||list-ads-v2.example^\n")
+            .set_list_text("filterslists-ko-unified", "||list-ads-v2.example^\n")
             .unwrap();
         let key_list = engine.cache_key().unwrap();
         assert_ne!(key_before, key_list);

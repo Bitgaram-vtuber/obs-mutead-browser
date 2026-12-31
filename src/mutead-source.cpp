@@ -728,7 +728,7 @@ void SourceGetDefaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, kKeyIsolatedAudio, false);
 	obs_data_set_default_string(settings, kKeyAudioProfile, NewProfileId().c_str());
 	obs_data_set_default_string(settings, kKeyVariant,
-				    IsValidVariant(filter.variant) ? filter.variant.c_str() : "standard");
+				    IsValidVariant(filter.variant) ? filter.variant.c_str() : "unified");
 	obs_data_set_default_bool(settings, kKeyEasyList, filter.easylist);
 	obs_data_set_default_bool(settings, kKeyEasyPrivacy, filter.easyprivacy);
 	obs_data_set_default_bool(settings, kKeyBadware, filter.badware);
@@ -774,8 +774,8 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 	obs_property_t *variant = obs_properties_add_list(filter_props, kKeyVariant,
 							  obs_module_text("MuteAdSource.Filter.Variant"),
 							  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(variant, obs_module_text("MuteAdSource.Filter.Variant.Standard"), "standard");
 	obs_property_list_add_string(variant, obs_module_text("MuteAdSource.Filter.Variant.Unified"), "unified");
+	obs_property_list_add_string(variant, obs_module_text("MuteAdSource.Filter.Variant.Standard"), "standard");
 	obs_property_list_add_string(variant, obs_module_text("MuteAdSource.Filter.Variant.Classic"), "classic");
 	obs_properties_add_bool(filter_props, kKeyEasyList, obs_module_text("MuteAdSource.Filter.EasyList"));
 	obs_properties_add_bool(filter_props, kKeyEasyPrivacy, obs_module_text("MuteAdSource.Filter.EasyPrivacy"));

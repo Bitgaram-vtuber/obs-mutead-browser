@@ -364,14 +364,18 @@ MuteAd의 입력은 **OBS 기본 Interact 창 호환(트랙 A)**과 **네이티�
 
 | 키 | 이름 | 기본값 |
 |---|---|---|
-| `filterslists-ko-standard` | filterslists-KO Standard | ON |
-| `filterslists-ko-unified` | filterslists-KO Unified | OFF (Standard/Classic과 상호 배타) |
+| `filterslists-ko-unified` | filterslists-KO Unified | ON (기본값, Standard/Classic과 상호 배타) |
+| `filterslists-ko-standard` | filterslists-KO Standard | OFF |
 | `filterslists-ko-classic` | filterslists-KO Classic | OFF |
 | `easylist` | EasyList | ON |
 | `easyprivacy` | EasyPrivacy | ON |
 | `ublock-badware` | uBlock Filters / Badware | OFF |
 
-목록 텍스트는 저장소에 커밋하거나 번들하지 않습니다. URL은
+기본 목록 종류는 `filterslists-ko-unified`(Unified)입니다. 공식 문서 기준 Unified는
+Standard의 규칙에 YouTube 등 주요 국제 인터넷 사이트 대응을 더한 목록입니다. Rust
+`ListVariant::default()`, C++ `GlobalFilterSettings::variant`, `filter-settings.json`의
+`variant` 기본값이 모두 `unified`이며, 설정 파일에 이미 저장된 선택(`standard` 등)은 그대로
+유지됩니다. 목록 텍스트는 저장소에 커밋하거나 번들하지 않습니다. URL은
 `crates/mutead-filter-core/src/lists.rs`에 있고 `THIRD_PARTY_NOTICES.md`에 문서화합니다.
 
 ## 7. 오디오 믹서 연동과 자동 중복 방지

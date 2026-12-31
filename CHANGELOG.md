@@ -10,6 +10,12 @@ MuteAd의 주요 변경 사항을 기록합니다. 형식은
 
 ### 변경
 
+- **필터:** 기본 `filterslists-KO` 목록을 **Standard → Unified**로 전환했습니다. 공식 문서 기준
+  Unified는 Standard 규칙에 YouTube 등 주요 국제 사이트 대응을 더한 목록입니다. Rust
+  `ListVariant::default()`, C++ 설정 기본값(`unified`), 속성 드롭다운 순서(Unified → Standard →
+  Classic), 한·영 로케일의 `(권장)` 표시가 모두 Unified 기준으로 바뀌었습니다. 기본값 변경으로
+  설정 JSON이 달라져 기존 Standard 기준 `engine-*.bin` 바이너리 캐시는 자동으로 무효화됩니다.
+  `filter-settings.json`이나 소스 속성에 이미 저장된 목록 종류 선택은 그대로 유지됩니다.
 - 문서: `ARCHITECTURE.md`·`TEST_PLAN.md`를 한국어로 전면 개편(환경 맵 구조, 트랙 A/B 한글 IME,
   실제 코드 기준 경로·로그 반영, 표 번호 정리).
 - 문서: 이 `CHANGELOG.md`와 GitHub 이슈 템플릿(`.github/ISSUE_TEMPLATE/`) 추가.

@@ -27,14 +27,16 @@ to its own upstream license and terms:
 
 | List | Default | Upstream URL | Upstream project |
 |---|---|---|---|
-| filterslists-KO Standard | ON | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin.txt` | `@filteringdev/filterslists-ko` (filterslists-KO) |
-| filterslists-KO Unified | OFF | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt` | filterslists-KO |
+| filterslists-KO Unified | ON (default) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt` | `@filteringdev/filterslists-ko` (filterslists-KO) |
+| filterslists-KO Standard | OFF | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin.txt` | filterslists-KO |
 | filterslists-KO Classic | OFF | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-classic.txt` | filterslists-KO |
 | EasyList | ON | `https://easylist.to/easylist/easylist.txt` | EasyList authors |
 | EasyPrivacy | ON | `https://easylist.to/easylist/easyprivacy.txt` | EasyList authors |
 | uBlock Filters / Badware | OFF | `https://ublockorigin.github.io/uAssets/filters/badware.txt` | uBlock Origin (`uAssets`) |
 
-The Standard, Unified and Classic variants are mutually exclusive. User-added list URLs
+The Unified, Standard and Classic variants are mutually exclusive. The default variant is
+Unified, which per the upstream documentation adds countermeasures for major international
+websites such as YouTube on top of the Standard rules. User-added list URLs
 are downloaded from the URL the user supplies.
 
 ## Minimal offline fallback rules

@@ -79,7 +79,7 @@ OBS에서 **`MuteAd 브라우저 (광고 차단)`** 소스를 추가하고 **속
 > **핵심:** 소스를 여러 개 띄워도 필터 엔진 **1개만 공유**해서 메모리를 아껴 줍니다! *(설정 저장: `%APPDATA%\obs-studio\plugin_config\mutead\filter-settings.json`)*
 
 - **`광고 및 추적기 차단`** — 전체 차단 ON/OFF 메인 스위치입니다.
-- **`filterslists-KO 목록 종류`** *(택 1)*: **Standard(권장, 기본 ON)** 한국어 최적 균형 · **Unified** 통합 · **Classic** 클래식
+- **`filterslists-KO 목록 종류`** *(택 1)*: **Unified(권장, 기본 ON)** 한국어 필터 + YouTube 등 주요 국제 사이트 대응 · **Standard** 한국어 최적 균형 · **Classic** 클래식
 - **`EasyList` (기본 ON)** — 전 세계 대표 광고 차단 목록
 - **`EasyPrivacy` (기본 ON)** — 방문 기록 추적기(트래커) 차단 목록
 - **`uBlock Filters / Badware` (선택)** — 악성·수상한 사이트 차단 추가
@@ -312,14 +312,14 @@ MuteAd는 아래 필터 목록을 **저장소나 배포 압축파일에 포함·
 
 | 목록 | 기본 | 프로젝트 출처 | 공식 URL |
 | --- | --- | --- | --- |
-| **filterslists-KO Standard** | ON | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin.txt` |
-| **filterslists-KO Unified** | OFF | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt` |
+| **filterslists-KO Unified** | ON (기본값) | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt` |
+| **filterslists-KO Standard** | OFF | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin.txt` |
 | **filterslists-KO Classic** | OFF | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-classic.txt` |
 | **EasyList** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easylist.txt` |
 | **EasyPrivacy** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easyprivacy.txt` |
 | **uBlock Filters / Badware** | OFF | [uBlock Origin (`uAssets`)](https://github.com/uBlockOrigin/uAssets) | `https://ublockorigin.github.io/uAssets/filters/badware.txt` |
 
-*(Standard / Unified / Classic은 상호 배타 선택입니다. 오프라인 최초 실행 시에는 `crates/mutead-filter-core/src/scripts.rs`에 자체 작성한 초소형 폴백 규칙만 사용합니다.)*
+*(Standard / Unified / Classic은 상호 배타 선택입니다. 기본값은 **Unified**로, [공식 문서](https://github.com/FilteringDev/filterslists-KO) 기준 Unified는 Standard의 규칙에 YouTube 같은 주요 국제 웹 사이트 대응을 더한 목록입니다. 오프라인 최초 실행 시에는 `crates/mutead-filter-core/src/scripts.rs`에 자체 작성한 초소형 폴백 규칙만 사용합니다.)*
 
 ### 진심으로 감사한 분들 🙏
 

@@ -89,7 +89,7 @@
 | 5.1 | 네트워크가 되는 상태에서 첫 실행 후 OBS 시작 5~10초 대기(또는 `필터 지금 업데이트`). | 필터 상태에 최근 "마지막 필터 업데이트" 시간이 표시됨. `%LocalAppData%\MuteAd\filter-cache\`에 활성 목록 `.txt` 파일들과 `engine-<키>.bin`이 생기고, 설정 파일 `filter-settings.json`은 OBS 모듈 설정 폴더(일반 설치 기준 `%APPDATA%\obs-studio\plugin_config\mutead\`)에 존재. |
 | 5.2 | 광고/트래커가 있는 페이지(예: 국내 뉴스 사이트)를 광고 차단 ON으로 연다. | 네트워크 단계에서 차단됨(DevTools → Network에서 광고 요청이 HTTP 403 응답 또는 차단됨으로 표시). "차단된 요청 수" 증가, 페이지 레이아웃 유지. MuteAd가 넣는 안티 애드블록 JS 핵은 없음. |
 | 5.3 | 광고 차단 OFF로 전환 후 페이지 새로고침. | 광고 요청이 더 이상 차단되지 않고 차단 수가 멈춤. 다시 ON: 다음 요청부터 차단 재개. |
-| 5.4 | 목록 종류 Standard → Unified → Classic 전환. | `filterslists-KO` 목록은 한 번에 하나만 활성. 전환 시 설정 재빌드 로그가 남고, 캐시에 없으면 새 목록을 내려받음. |
+| 5.4 | 새 설정(기본값)에서 목록 종류 확인 → Standard → Classic → Unified 전환. | 기본값은 Unified(`filterslists-ko-unified`). `filterslists-KO` 목록은 한 번에 하나만 활성. 전환 시 설정 재빌드 로그가 남고, 캐시에 없으면 새 목록을 내려받음. |
 | 5.5 | EasyList / EasyPrivacy / Badware 토글 후 각각 캐시와 차단 확인. | 토글이 OBS 재시작 후에도 유지됨(`filter-settings.json`). |
 | 5.6 | 커스텀 필터 규칙(예: `||example.com/ads.js`)과 사용자 필터 목록 URL 추가. | 저장/재빌드 후 규칙이 일치 요청을 막고, 사용자 URL은 내려받아 캐시됨. 제거하면 차단이 멈춤. |
 | 5.7 | 화이트리스트에 사이트(예: `example.com`)를 넣고 그 페이지를 연다. | 그 페이지에서는 요청이 차단되지 않고 차단 수도 늘지 않음. 다른 사이트는 계속 차단. |

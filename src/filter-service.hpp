@@ -18,7 +18,7 @@
 namespace mutead {
 
 struct GlobalFilterSettings {
-	std::string variant = "standard"; // "standard" | "unified" | "classic"
+	std::string variant = "unified"; // "unified" (default) | "standard" | "classic"
 	bool easylist = true;
 	bool easyprivacy = true;
 	bool badware = false;
