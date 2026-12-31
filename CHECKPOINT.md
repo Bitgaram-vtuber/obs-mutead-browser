@@ -1,16 +1,17 @@
 # MuteAd Progress Checkpoint
 
-- Status: **DONE** (M1–M7 complete; Track A+B + Korean IME baseline green in run `52954978256`;
-  audio automation + binary cache + final optimization green in run `52977893720`; artifact
+- Status: **DONE** (M1–M8 complete; M7 green in run `52977893720`; M8 review fixes
+  implemented in `b835a7b` + MSVC fix `638cba1`, green in run `52986783260`; artifact
   downloaded and verified)
 - Repository: `Bitgaram-vtuber/obs-mutead-browser` (private)
 - Last updated: 2026-12-31
-- Final code build run: https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52977893720 (commit `1d20d4e`)
-- Artifact: `MuteAd-windows-x64.zip` (GitHub artifact id `18336100134`, 2,975,697 bytes),
+- Final code build run: https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52986783260 (commit `638cba1`)
+- Artifact: `MuteAd-windows-x64.zip` (GitHub artifact id `18339905149`, 2,985,931 bytes),
   downloaded without Authorization on the Azure redirect and verified: contains
-  `MuteAd-windows-x64.zip` (2,982,139 bytes, sha256 `16ece0a6401f3fe753c3bc70067172fffac0209ff914e45e50425b08de5d23fb`)
-  with `obs-studio/plugins/mutead/mutead.dll` (3,531,264 bytes; sha256
-  `2f00e4f9f92ead3e6f9bb657f0cf5628b4329ffd5fabb35c375dc745fd7609ff`, PE32+ x86-64 DLL),
+  `MuteAd-windows-x64.zip` (3,539,968 bytes DLL; inner zip sha256
+  `69ba7041f202b504a165d33f0f9871c7ef4e73205ab5bcf5646cba2f0be5ed07`)
+  with `obs-studio/plugins/mutead/mutead.dll` (3,539,968 bytes; sha256
+  `79739e90ddc4366aa7c8e05d243f0de17b864253058934e3f8932c45b2701b48`, PE32+ x86-64 DLL),
   identical `bin/64bit/mutead.dll`, `data/locale/en-US.ini` (line 15
   `MuteAdSource.IsolatedAudio=Use isolated audio (separate volume)`), `data/locale/ko-KR.ini`
   (line 15 `MuteAdSource.IsolatedAudio=독립 오디오 사용 (별도 볼륨 조절)`), `LICENSE`,
@@ -113,7 +114,16 @@ Implemented on top of `e7cc42f` (Track A+B + Korean IME baseline, CI run `529549
 
 ## M8 — 코드 리뷰 지적 11건 안정화 (2026-12-31)
 
-- 상태: 구현·로컬 테스트 완료, CI/아티팩트 확인 대기 (아래 CI run/artifact 항목은 완료 후 갱신)
+- 상태: **완료**. 구현 커밋 `b835a7b` (11건 전체), MSVC 호환 수정 커밋 `638cba1`
+  (`std::atomic::fetch_max` → CAS). `cargo test --workspace --locked`: **25/25 통과**
+  (core 22 + FFI 3, `cosmetic_cache_key_normalizes_host_and_path`·EventSource 훅 단언 포함).
+  `REALTIME_HOOK_JS`는 Node 목으로 EventSource 재연결 error 미감소 / CLOSED error 감소 /
+  close() 즉시 감소 / 중복 감소 방지 검증.
+- CI: 최종 green run `52986783260` (commit `638cba1`), 실패 run `52985683034`는
+  `wgc-capture.cpp`의 `fetch_max` MSVC 미지원(C2039) 1건 수정 후 통과.
+- Artifact: id `18339905149`, 2,985,931 bytes (302 Location만 뽑아 Authorization 없이 다운로드),
+  내부 `mutead.dll` 3,539,968 bytes (이전 3,531,264 → +8,704 bytes), 두 DLL 경로 sha256 동일
+  (`79739e90...b2701b48`), 로케일 파일 확인 완료.
 - 1) WASAPI 타임스탬프: 패킷마다 `now - duration`과 비교해 100 ms 초과 차이 시 재동기화
   (`src/audio-capture.cpp`).
 - 2) WGC `Resize()` 레이스: 슬롯 세대(generation) + `published` 패킹 + 소비자
@@ -187,6 +197,15 @@ Implemented on top of `e7cc42f` (Track A+B + Korean IME baseline, CI run `529549
 - Run 7 (`52976847651`, commit `981cb2c`): Rust tests + cbindgen header success; plugin build
   failed at `filter-service.cpp(460)`: `std::lock_guard<std::mutex>` on `engine_m_` inside
   `FilterService::SaveEngineCache() const` (C2665). Fixed by making `engine_m_` `mutable`.
+- Run 9 (`52985683034`, commit `b835a7b`): Rust tests success; plugin build failed with
+  `wgc-capture.cpp(661)`: `std::atomic::fetch_max` is not available in MSVC C++20 STL (C2039).
+  Replaced with a compare-exchange loop (`638cba1`).
+- Run 10 (`52986783260`, commit `638cba1`, https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52986783260):
+  - `Rust tests & FFI header check`: success (25/25 tests, cbindgen header in sync).
+  - `Build OBS plugin (Windows x64)`: success. Artifact `MuteAd-windows-x64.zip` (id
+    `18339905149`, 2,985,931 bytes) downloaded via 302 Location without Authorization and
+    verified (inner zip + both identical DLL paths + locale files). Final docs commit is
+    `[skip ci]` so this verified code artifact remains the latest build.
 - Run 8 (`52977893720`, commit `1d20d4e`, https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52977893720):
   - `Rust tests & FFI header check`: success (Windows MSVC: 24/24 tests, cbindgen header in sync).
   - `Build OBS plugin (Windows x64)`: success. Artifact `MuteAd-windows-x64.zip` (id
@@ -199,4 +218,5 @@ Implemented on top of `e7cc42f` (Track A+B + Korean IME baseline, CI run `529549
 1. Optional: push a `v*` tag (e.g. `v0.1.0`) to auto-publish a GitHub Release.
 2. Manual GUI verification of the updated `TEST_PLAN.md` sections 2–8 on real Windows/OBS
    hardware (isolated audio mixer separation, low-memory sleep transitions, binary-cache
-   fallback logs, rendering/IME regression). Plugin load and CI/artifact verification are done.
+   fallback logs, rendering/IME regression, resize/popup-close flicker check). Plugin load,
+   CI, and artifact verification are done.
