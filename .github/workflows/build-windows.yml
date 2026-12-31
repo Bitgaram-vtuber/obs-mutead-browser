@@ -145,7 +145,7 @@ jobs:
         if: steps.obs-cache.outputs.cache-hit != 'true'
         run: |
           $ErrorActionPreference = "Stop"
-          cmake -S "$env:OBS_SRC" -B "$env:OBS_BUILD" -G "Visual Studio 17 2022" -A x64 `
+          cmake -S "$env:OBS_SRC" -B "$env:OBS_BUILD" -A x64 `
             "-DOBS_CMAKE_VERSION:STRING=3.0.0" `
             "-DENABLE_CORE_MODULES=OFF" `
             "-DENABLE_PLUGINS=OFF" `
@@ -182,7 +182,8 @@ jobs:
           if (-not (Test-Path "$env:OBS_PREFIX\cmake\libobsConfig.cmake")) {
             throw "OBS SDK prefix is incomplete: $env:OBS_PREFIX"
           }
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+          # No -G: CMake selects the latest installed Visual Studio generator on the runner.
+          cmake -S . -B build -A x64 `
             "-DCMAKE_PREFIX_PATH=$prefixPath"
           if ($LASTEXITCODE -ne 0) { throw "MuteAd configure failed" }
 

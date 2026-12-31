@@ -1,6 +1,6 @@
 # MuteAd Progress Checkpoint
 
-- Status: IN_PROGRESS (M1–M5 implemented, pushed; CI run 1 rejected the workflow YAML — fixed, run 2 pending)
+- Status: IN_PROGRESS (M1–M6 implemented, pushed; CI run 3: Rust tests green, OBS configure fixed, run 4 pending)
 - Repository: `Bitgaram-vtuber/obs-mutead-browser` (private)
 - Last updated: 2026-12-30
 
@@ -41,6 +41,13 @@
   non-existent WGC `IsEnabled`, implemented `UpdateBrowserProcessId`, linked `ntdll` for Rust
   std, WebView2 `.nupkg` extraction path fallback in `CMakeLists.txt`). Exports verified:
   `obs_module_load/unload/ver`; depends on `obs.dll` + system DLLs only (no WebView2Loader).
+  `cargo test --workspace --locked` on Windows MSVC: 20/20 passed. `cmake --install` staging
+  layout verified (`bin/64bit/mutead.dll`, `data/locale/*.ini`).
+- Run 3 (`52866440665`, commit `b25c947`, `windows-2025`):
+  - `Rust tests & FFI header check`: success (tests + cbindgen header in sync).
+  - `Build OBS plugin`: failed at OBS configure — `-G "Visual Studio 17 2022"` not found on the
+    runner image. Removed the hardcoded generator so CMake picks the latest installed Visual
+    Studio; run 4 pending.
 
 ## Next
 
