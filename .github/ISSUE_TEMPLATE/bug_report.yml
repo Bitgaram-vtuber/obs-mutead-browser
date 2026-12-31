@@ -1,0 +1,129 @@
+name: "🐞 버그 제보 / Bug Report"
+description: "MuteAd 사용 중 생긴 오류를 알려 주세요. / Report a bug or crash in MuteAd."
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 🐞 버그 제보 / Bug Report
+
+        제보해 주셔서 감사합니다! 빠르게 확인할 수 있도록 아래 내용을 채워 주세요.
+        *Thanks for reporting! Please fill in the details below so we can reproduce the issue.*
+
+        - 먼저 [README.md](../blob/main/README.md)(또는 [README.en.md](../blob/main/README.en.md))의
+          설치 방법과 FAQ를 확인해 주세요. / Please check the install guide and FAQ first.
+        - 로그·스크린샷에 비밀번호, 개인정보, 로그인한 화면이 없는지 확인해 주세요. /
+          Remove passwords and personal information from logs and screenshots.
+
+  - type: input
+    id: obs-version
+    attributes:
+      label: "OBS Studio 버전 / OBS Studio version"
+      description: "예: 33.0.3 (일반 설치형 또는 포터블). 도움말 → 정보에서 확인할 수 있어요."
+      placeholder: "33.0.3"
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: "Windows 버전 / Windows version"
+      description: "예: Windows 11 24H2 (빌드 26100), Windows 10 22H2"
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: "GPU 모델 / GPU model"
+      description: "예: Intel Iris Xe, NVIDIA RTX 3050, AMD Radeon 780M. 드라이버 버전을 알면 함께 적어 주세요."
+      placeholder: "Intel Iris Xe (드라이버 32.x.x.x)"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: dual-gpu
+    attributes:
+      label: "듀얼 GPU 노트북 여부 / Dual-GPU laptop"
+      options:
+        - label: "내장 GPU + 외장 GPU가 있는 듀얼 GPU 노트북입니다 / This is a dual-GPU laptop (integrated + discrete GPU)"
+          required: false
+
+  - type: input
+    id: webview2-version
+    attributes:
+      label: "WebView2 Runtime 버전 / WebView2 version"
+      description: "PowerShell에서 `Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -Name pv` 로 확인하거나, OBS 로그의 `[MuteAd] ... WebView2 Runtime <버전> 사용` 줄을 적어 주세요."
+      placeholder: "159.0.4402.78"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install-path
+    attributes:
+      label: "MuteAd 설치 경로 / Install path"
+      description: "어디에 설치했나요? / Where did you install MuteAd?"
+      options:
+        - "C:\\ProgramData\\obs-studio\\plugins\\mutead (일반 설치형 / Installed OBS)"
+        - "obs-studio\\plugins\\mutead (포터블 / Portable OBS)"
+        - "OBS_PLUGINS_PATH 환경 변수 사용 / OBS_PLUGINS_PATH env var"
+        - "기타 — 아래 설명에 적어 주세요 / Other (please describe below)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: "재현 단계 / Steps to reproduce"
+      description: "어떤 순서로 했을 때 문제가 생기나요? / What steps led to the problem?"
+      placeholder: |
+        1. MuteAd 소스를 추가하고 URL을 https://... 로 설정
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: "기대한 동작 / Expected behavior"
+      description: "원래 어떻게 동작해야 한다고 생각하시나요? / What did you expect to happen?"
+      placeholder: "예: 페이지가 정상적으로 보이고 광고가 차단되어야 합니다."
+    validations:
+      required: false
+
+  - type: textarea
+    id: obs-log
+    attributes:
+      label: "OBS 로그 발췌 / OBS log excerpt"
+      description: "OBS → 도움말 → 로그 파일 → 현재 로그 보기 에서 `[MuteAd]` 가 들어간 줄을 복사해 주세요. / Help → Log Files → View Current Log — paste the lines containing `[MuteAd]`."
+      placeholder: |
+        [MuteAd] MuteAd: WebView2 Runtime 159.0.4402.78 사용 (user data: ...)
+        [MuteAd] 플러그인 로드 완료 (WebView2 ..., ABI v1)
+        ...
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: tried-basics
+    attributes:
+      label: "이미 해 본 것 / Already tried"
+      options:
+        - label: "최신 MuteAd 버전(v0.1.0 또는 최신 main 아티팩트)으로도 재현됩니다 / Reproduces on the latest MuteAd (v0.1.0 or latest main artifact)"
+          required: false
+        - label: "`%LocalAppData%\\MuteAd` (WebView2 user data·filter-cache)를 삭제하고 다시 시도해 봤지만 재현됩니다 / Deleted `%LocalAppData%\\MuteAd` and it still reproduces"
+          required: false
+        - label: "다른 브라우저(Chrome/Edge)에서 같은 URL을 열면 정상입니다 / The same URL works fine in Chrome/Edge"
+          required: false
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: "추가 메모 / Additional context"
+      description: "스크린샷, 페이지 URL(공개 가능한 것만), 소스 설정(절전 모드·투명 배경·독립 오디오 등)을 적어 주세요. / Screenshots, public URL, source settings, etc."
+      placeholder: "자유롭게 적어 주세요."
+    validations:
+      required: false

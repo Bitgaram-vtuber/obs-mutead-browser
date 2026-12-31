@@ -1,0 +1,50 @@
+name: "✨ 기능 제안 / Feature Request"
+description: "MuteAd에 있었으면 하는 기능이나 개선 아이디어를 알려 주세요. / Suggest a feature or improvement for MuteAd."
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## ✨ 기능 제안 / Feature Request
+
+        아이디어를 들려주셔서 감사합니다! *Thanks for sharing your idea!*
+        이미 있는 기능인지 [README.md](../blob/main/README.md) / [README.en.md](../blob/main/README.en.md)를
+        한 번 확인해 주세요. / Please check the README first.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: "어떤 문제를 해결하고 싶나요? / What problem does this solve?"
+      description: "불편했던 점이나 필요한 상황을 적어 주세요. / Describe the problem or need behind your idea."
+      placeholder: "예: 방송 중 특정 사이트의 광고 컨테이너가 남아서 화면을 가려요."
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: "제안하는 동작 / Suggested behavior"
+      description: "어떻게 동작하면 좋을지 적어 주세요. / What would you like MuteAd to do?"
+      placeholder: "예: 속성에 ... 옵션을 추가하면 좋겠습니다."
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "고려해 본 다른 방법 / Alternatives considered"
+      description: "다른 방법으로 우회해 보셨거나 대안이 있다면 적어 주세요. / Any workarounds or alternatives?"
+      placeholder: "선택 사항입니다."
+    validations:
+      required: false
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: "추가 메모 / Additional notes"
+      description: "참고 링크, 스크린샷, 사용 중인 OBS 버전 등을 자유롭게 적어 주세요. / Optional notes, links, OBS version, etc."
+      placeholder: "자유롭게 적어 주세요."
+    validations:
+      required: false

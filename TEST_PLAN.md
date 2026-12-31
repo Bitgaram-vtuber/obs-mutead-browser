@@ -1,140 +1,181 @@
-# MuteAd Test Plan (Windows x64 / Intel Iris Xe)
+# MuteAd 테스트 계획 (Windows x64)
 
-This checklist covers automated checks (run in CI on every push) and real-machine
-verification on Windows with OBS Studio 33.x. The reference machine is an Intel
-Core i5-1340P with 16 GB RAM and Intel Iris Xe graphics, OBS Studio 33.x in portable mode.
+> 관련 문서: [README.md](README.md) · [README.en.md](README.en.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [CHANGELOG.md](CHANGELOG.md)
 
-## 0. Automated checks (CI, `.github/workflows/build-windows.yml`)
+이 체크리스트는 **CI에서 매 푸시마다 도는 자동 검사**(0장)와 **OBS Studio 33.x가 설치된 Windows
+실기기에서 직접 확인하는 수동 검증**(1~10장)을 함께 다룹니다.
 
-| # | Check | Pass criteria |
+**실측 테스트 기준 PC: Intel Iris Xe / 16GB RAM 노트북** — 플러그인 자체는 표준 D3D11 + WGC로
+**NVIDIA · AMD · Intel 모두 지원**하므로, 기준 PC는 실측 환경일 뿐 특정 제조사 전용 코드는
+없습니다. 수동 검증의 OBS Studio 33.x는 **포터블(무설치)** 과 **일반 설치형**
+(`C:\ProgramData\obs-studio\plugins\mutead\`) 어느 쪽으로도 진행할 수 있습니다.
+
+## 0. 자동 검사 (CI, `.github/workflows/build-windows.yml`)
+
+| # | 검사 | 통과 기준 |
 |---|---|---|
-| A1 | `cargo test --workspace --locked` | All `mutead-filter-core` and `mutead-filter-ffi` tests pass. |
-| A2 | cbindgen header freshness | Generated header equals `crates/mutead-filter-ffi/include/mutead_filter.h`. |
-| A3 | OBS SDK configure/build/install (33.0.3) | `libobs` and `obs-frontend-api` build; Development component installs. |
-| A4 | MuteAd configure/build | `mutead.dll` is produced with the Rust staticlib linked. |
-| A5 | Artifact packaging | `MuteAd-windows-x64.zip` contains `obs-studio/plugins/mutead/mutead.dll`, `bin/64bit/mutead.dll`, `data/locale/en-US.ini`, `data/locale/ko-KR.ini`. |
-| A6 | Source audit | `grep -ri "List-KR"` returns no matches in code/docs (except this exclusion note); no `unsafe` in `mutead-filter-core`; no GPL headers copied from OBS sources. |
+| A1 | `cargo test --workspace --locked` | `mutead-filter-core`·`mutead-filter-ffi` 테스트 **25/25**(core 22 + FFI 3) 모두 통과. |
+| A2 | cbindgen 헤더 최신성 | 생성된 헤더가 `crates/mutead-filter-ffi/include/mutead_filter.h`와 일치. |
+| A3 | OBS SDK 구성/빌드/설치 (33.0.3) | `libobs`·`obs-frontend-api` 빌드 성공, Development 컴포넌트 설치 성공. |
+| A4 | MuteAd 구성/빌드 | Rust 정적 라이브러리가 링크된 `mutead.dll` 생성. |
+| A5 | 아티팩트 패키징 | `MuteAd-windows-x64.zip`에 `obs-studio/plugins/mutead/mutead.dll`, `bin/64bit/mutead.dll`, `data/locale/en-US.ini`, `data/locale/ko-KR.ini`(+ `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`) 포함, 두 DLL 경로가 같은 바이너리. |
+| A6 | 소스 감사 | 제외된 타 필터 목록 미포함(`crates/`·`src/`·문서에 해당 목록 문자열 0건), `mutead-filter-core` 내 `unsafe` 0건, OBS GPL 소스 헤더 복사 0건. |
 
-## 1. Prerequisites on the test machine
+> CI는 Windows x64 빌드와 `MuteAd-windows-x64.zip` 아티팩트 업로드까지만 수행하며,
+> **GitHub Release 게시는 자동으로 하지 않습니다**(태그 푸시도 Release를 만들지 않고, 유지보수자가
+> 직접 게시합니다).
 
-- [ ] Windows 10 22H2 or Windows 11, x64, latest updates.
-- [ ] Intel Iris Xe graphics driver up to date (check `dxdiag` → Display, and Intel Driver & Support Assistant).
-- [ ] Microsoft Edge WebView2 Evergreen Runtime installed (check `Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -Name pv`). Record version: `________`.
-- [ ] OBS Studio 33.x installed in portable mode (`obs-studio\bin\64bit\obs64.exe`).
-- [ ] `MuteAd-windows-x64.zip` extracted into the OBS folder so that `obs-studio\plugins\mutead\mutead.dll` and `obs-studio\plugins\mutead\data\locale\*.ini` exist.
-- [ ] Clean previous state: delete `%LocalAppData%\MuteAd` (WebView2 user data, filter cache, settings) before the first run.
-- [ ] GPU capture/recording driver: ensure OBS is set to use the Iris Xe adapter (GPU preference "Power saving" or system default) and confirm no hybrid-GPU surprises.
+## 1. 테스트 PC 준비물
 
-## 2. Plugin load and locale
+- [ ] Windows 10 22H2 또는 Windows 11, x64, 최신 업데이트.
+- [ ] 그래픽 드라이버 최신 상태 (NVIDIA · AMD · Intel 어느 제조사든; `dxdiag` → 디스플레이, 또는 각 제조사 도구로 확인). 듀얼 GPU 노트북은 Windows 설정 → 그래픽에서 OBS가 쓸 GPU를 확인.
+- [ ] Microsoft Edge WebView2 Evergreen Runtime 설치됨 (확인: `Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -Name pv`). 버전 기록: `________`.
+- [ ] OBS Studio 33.x 설치 — 아래 셋 중 하나:
+  - [ ] **일반 설치형**: `C:\ProgramData\obs-studio\plugins\mutead\`에 `mutead.dll`, `data\locale\*.ini`가 있음.
+  - [ ] **포터블(무설치)**: `obs-studio\plugins\mutead\`에 `mutead.dll`, `data\locale\*.ini`가 있음 (`obs64.exe`가 있는 `obs-studio` 폴더 기준).
+  - [ ] **`OBS_PLUGINS_PATH`**: 임의 위치에 풀고 환경 변수를 `mutead` 폴더가 든 `plugins` 폴더로 지정.
+- [ ] `MuteAd-windows-x64.zip` 압축을 풀어 위 레이아웃대로 놓음 (`mutead\mutead\mutead.dll`처럼 `mutead` 폴더가 두 번 겹치지 않게).
+- [ ] 이전 상태 정리: `%LocalAppData%\MuteAd` 삭제 (WebView2 user data, `filter-cache`). 필터 설정을 초기화하려면 OBS 모듈 설정 폴더(일반 설치 기준 `%APPDATA%\obs-studio\plugin_config\mutead\`)의 `filter-settings.json`도 삭제.
+- [ ] 듀얼 GPU 노트북이면 OBS가 원하는 GPU(내장 또는 외장)를 쓰도록 GPU 환경 설정 후 진행.
 
-| # | Step | Expected |
+## 2. 플러그인 로드와 로케일
+
+| # | 단계 | 기대 결과 |
 |---|---|---|
-| 2.1 | Start OBS with Korean UI, open Help → Log Files → View Current Log. | Log contains `[MuteAd] WebView2 Runtime <version> 사용` and `[MuteAd] 플러그인 로드 완료 (WebView2 <version>, ABI v...)`. No errors. |
-| 2.2 | Add source via `+` → source list. | Korean name `MuteAd 브라우저 (광고 차단)` appears (English UI: `MuteAd Browser (Ad-Block)`). |
-| 2.3 | Double-click the source. | Properties dialog shows URL, Width/Height, FPS limit, Transparent background, Custom CSS, Block ads, Sleep mode, Interact window button, Reload button, Blocked requests stats, Filter group (variant dropdown, EasyList, EasyPrivacy, Badware, popups, cosmetic, custom URLs/rules/whitelist, Update now, status/last update), and at the bottom the single checkbox `독립 오디오 사용 (별도 볼륨 조절)` / `Use isolated audio (separate volume)` (default OFF). No duplicate-audio warning text is shown. |
-| 2.4 | Add two MuteAd sources to different scenes and switch scenes. | Both work independently; log shows a single WebView2 environment created (single-flight). |
-| 2.5 | Rename/unload test: close the source and reopen properties. | No crash; source recreates cleanly. |
+| 2.1 | 한국어 UI OBS를 시작하고 도움말 → 로그 파일 → 현재 로그 보기. | 로그에 `[MuteAd] MuteAd: WebView2 Runtime <버전> 사용 (user data: ...)`와 `[MuteAd] 플러그인 로드 완료 (WebView2 <버전>, ABI v1)`가 있고 오류가 없음. |
+| 2.2 | `+` → 소스 목록을 연다. | 한국어 이름 `MuteAd 브라우저 (광고 차단)`이 보임(영문 UI: `MuteAd Browser (Ad-Block)`). |
+| 2.3 | 소스를 두 번 클릭해 속성을 연다. | URL, 너비/높이, FPS 제한, 투명 배경, 커스텀 CSS, 광고 및 추적기 차단, 숨김 시 절전 모드, `상호작용 창 열기 (한글 입력)` 버튼, `새로고침` 버튼, 차단된 요청 수, 필터 설정(목록 종류 드롭다운, EasyList, EasyPrivacy, Badware, 팝업 차단, 코스메틱 CSS, 사용자 필터 목록 URL, 커스텀 규칙, 화이트리스트, `필터 지금 업데이트`, 필터 목록 상태/마지막 업데이트), 맨 아래 체크박스 `독립 오디오 사용 (별도 볼륨 조절)`(기본 OFF)이 보임. 중복 오디오 경고 문구는 없음. |
+| 2.4 | MuteAd 소스 두 개를 서로 다른 씬에 추가하고 씬을 전환한다. | 둘 다 독립적으로 동작하고, 로그에 공유 WebView2 환경이 한 번만 준비됨(`WebView2 환경 준비 완료 (profile=shared)` 1회, single-flight). |
+| 2.5 | 소스 이름 변경/언로드 테스트: 소스를 닫고 속성을 다시 연다. | 충돌 없이 소스가 깔끔하게 다시 만들어짐. |
 
-## 3. Rendering, transparency, and WGC capture
+## 3. 렌더링·투명 배경·WGC 캡처
 
-Use a test page with transparent background (e.g., a local HTML page with `body { background: transparent; }` and colored text) at 1280×720, 30 fps.
+투명 배경 테스트 페이지(예: `body { background: transparent; }`에 색 글자)를 1280×720, 30 fps로
+사용합니다.
 
-| # | Step | Expected |
+| # | 단계 | 기대 결과 |
 |---|---|---|
-| 3.1 | Add a static page (`https://example.com`) with Transparent background OFF. | Page is visible in the OBS preview within ~2–3 s; scrolling/animation on the page updates smoothly. |
-| 3.2 | Switch to the transparent test page with Transparent background ON. | Background is transparent in preview and in a recording/stream (layer below shows through); text remains crisp. |
-| 3.3 | Record 15 s at 1080p60 while animating a page (e.g., a CSS animation). | Preview is smooth; no black/white frame flashes; no missing frame during the first 2 s after adding the source. |
-| 3.4 | Resize the source (Width/Height) while visible. | Content scales/relayouts; no stale frames or GPU hang; preview recovers within a frame or two. |
-| 3.5 | Confirm capture path is WGC + DirectComposition, not GDI. | The page remains visible when the OBS window is minimized and also renders correctly when another window overlaps the host window; Task Manager shows GPU 3D usage consistent with OBS only (no extra desktop duplication). |
-| 3.6 | Move OBS window between the laptop panel and an external display (different DPI, e.g., 125% vs 100%). | Content keeps correct sharpness/size; no blurry upscale from a stale DPI. `RasterizationScale` remains 1.0 and bounds follow the source size. |
-| 3.7 | Idle page (no animation) with Stats window → FPS/dropped frames. | OBS render time for the source drops near zero when idle (dirty-frame skip) and GPU usage is low while idle. Compare with an animated page to verify capture still updates. |
-| 3.8 | Set FPS limit to 10, then 60. | Capture cadence throttles accordingly (measure with PresentMon or visual smoothness). |
+| 3.1 | 정적 페이지(`https://example.com`)를 투명 배경 OFF로 추가. | 약 2~3초 안에 OBS 미리보기에 페이지가 보이고, 스크롤/애니메이션이 부드럽게 갱신됨. |
+| 3.2 | 투명 배경 ON으로 투명 테스트 페이지로 전환. | 미리보기와 녹화/방송에서 배경이 투명(아래 레이어가 비침), 글자는 선명함. |
+| 3.3 | 페이지에 CSS 애니메이션을 걸고 1080p60으로 15초 녹화. | 미리보기가 부드럽고 검은/흰 프레임 깜빡임 없음. 소스 추가 직후 첫 2초 사이 누락 프레임 없음. |
+| 3.4 | 보이는 상태에서 소스 크기(너비/높이)를 바꾼다. | 내용이 스케일/재배치되고, 잔상 프레임이나 GPU 행 없이 한두 프레임 안에 미리보기가 복구됨. |
+| 3.5 | 캡처 경로가 WGC + DirectComposition이지 GDI가 아닌지 확인. | OBS 창을 최소화해도 페이지가 보이고, 다른 창이 호스트 창을 덮어도 올바르게 렌더링됨. 작업 관리자의 GPU 3D 사용량이 OBS 몫만큼만 늘어남(별도 데스크톱 복제 없음). |
+| 3.6 | OBS 창을 노트북 패널과 외부 모니터(서로 다른 DPI, 예: 125% vs 100%) 사이에서 옮긴다. | 선명도/크기가 유지됨(오래된 DPI의 흐릿한 업스케일 없음). `RasterizationScale`은 1.0, bounds는 소스 크기를 따름. |
+| 3.7 | 정적인(애니메이션 없는) 페이지에서 통계 창 → FPS/드롭 프레임 확인. | 유휴 시 소스의 OBS 렌더 시간이 거의 0으로 떨어짐(dirty-frame skip)이고 GPU 사용량이 낮음. 애니메이션 페이지와 비교해 캡처가 계속 갱신되는지 확인. |
+| 3.8 | FPS 제한을 10, 그다음 60으로 설정. | 캡처 주기가 그에 맞게 조절됨(PresentMon 또는 눈으로 확인). |
 
-## 4. Sleep modes (optimization ③)
+## 4. 절전 모드 (최적화 ③)
 
-Setup: scene A contains source S; scene B is empty. Use a page that increments a JS counter every second and displays it, plus a WebSocket test page (e.g., `wss://echo.websocket.events` or a local WS server), and an auto-playing audio/video test page (e.g., a local muted-loop-off audio element that plays on load via `--autoplay-policy=no-user-gesture-required`).
+준비: 씬 A에는 소스 S, 씬 B는 비어 있음. 1초마다 JS 카운터를 올려 표시하는 페이지, WebSocket
+테스트 페이지(예: `wss://echo.websocket.events` 또는 로컬 WS 서버), 자동 재생 오디오/비디오
+테스트 페이지(예: `--autoplay-policy=no-user-gesture-required`로 로드 즉시 재생되는 `<audio>`)를
+사용합니다.
 
-| # | Step | Expected |
+| # | 단계 | 기대 결과 |
 |---|---|---|
-| 4.1 | Sleep mode = Auto. Show scene A (visible), then switch to scene B (hidden) for 10 s, then back to A. | Page is not refreshed on return: the JS counter continues from where it stopped (or stale by at most the suspended time), never resets to 0. Log (Debug) shows `절전(TrySuspend) 완료` and `절전 해제(Resume)`. |
-| 4.2 | While hidden (4.1), cut the network briefly, then return to A. | Because the page was truly suspended (no `TrySuspend` while hidden with audio/WS — see below), verify that Auto without audio/WS uses `TrySuspend` (log) and WebView2 task manager shows low CPU for the page. |
-| 4.3 | Sleep mode = Auto, page playing audio, hide the source for 15 s. | Log shows capture paused + `메모리 절약(MemoryUsageTargetLevel Low)`; **no** `TrySuspend`; audio keeps playing through the OBS mixer (audio meter moves). On show, log shows `Memory 절약 해제(... Normal)` and capture resumes without refresh. |
-| 4.4 | Sleep mode = Auto, WebSocket/EventSource page (no audio), hide for 15 s. | Log shows capture paused + `MemoryUsageTargetLevel Low`; **no** `TrySuspend`; WS messages keep flowing (counter/heartbeat in page continues). On show/interact window open, `Normal` is restored and capture resumes without refresh. |
-| 4.8 | Auto mode: hide a static page (TrySuspend) → make it play audio while hidden → show → hide again. | Transitions are separate ticks: `Resume` then `Low` (never both in one transition), and `Normal` then `TrySuspend` (never mixed). No crash/deadlock. |
-| 4.5 | Sleep mode = Always, audio playing, hide. | `TrySuspend` is attempted despite audio; on show, `Resume()` without refresh. |
-| 4.6 | Sleep mode = Off. Hide and show. | No suspend/resume logs; page keeps running. |
-| 4.7 | Rapidly toggle scenes A/B 10 times in 2 s. | No crash, no deadlock, page still rendering; log does not show suspend/release errors. |
+| 4.1 | 절전 모드 = 자동. 씬 A(보임) → 씬 B(숨김) 10초 → 다시 A. | 돌아와도 페이지가 새로고침되지 않음: JS 카운터가 멈춘 곳에서 이어짐(정지 시간만큼 늦을 수는 있음), 0으로 초기화되지 않음. 로그(Debug)에 `절전(TrySuspend) 완료`와 `절전 해제(Resume)`. |
+| 4.2 | 자동 모드, 오디오·WebSocket 없는 정적 페이지를 숨긴다. | 로그에 `절전(TrySuspend) 완료`가 찍히고, 작업 관리자/WebView2 작업 관리자에서 해당 페이지 CPU가 낮아짐(캡처 정지). |
+| 4.3 | 자동 모드, 오디오 재생 중인 페이지를 15초간 숨긴다. | 로그에 캡처 일시정지 + `메모리 절약(MemoryUsageTargetLevel Low)`가 찍히고 **`TrySuspend`는 없음**. 오디오는 OBS 믹서로 계속 재생됨(미터 움직임). 다시 보이면 `메모리 절약 해제(MemoryUsageTargetLevel Normal)` + 캡처 재개, 새로고침 없음. |
+| 4.4 | 자동 모드, WebSocket/EventSource 페이지(오디오 없음)를 15초간 숨긴다. | 로그에 캡처 일시정지 + `MemoryUsageTargetLevel Low`, **`TrySuspend` 없음**. WS 메시지가 계속 흐름(페이지의 카운터/하트비트 계속). 다시 보이거나 상호작용 창을 열면 `Normal` 복원 + 캡처 재개, 새로고침 없음. |
+| 4.5 | 자동 모드 전환 분리: 정적 페이지를 숨겨(TrySuspend) → 숨긴 채 오디오 재생 시작 → 보임 → 다시 숨김. | 전환이 서로 다른 틱에서 일어남: `Resume` 다음 `Low`, `Normal` 다음 `TrySuspend`(한 전환에서 섞이지 않음). 충돌/교착 없음. |
+| 4.6 | 절전 모드 = 항상 완전 절전, 오디오 재생 중 숨김. | 오디오가 있어도 `TrySuspend`를 시도함. 다시 보이면 새로고침 없이 `Resume()`. |
+| 4.7 | 절전 모드 = 절전 안 함. 숨김/보임 반복. | 절전/해제 로그가 없고 페이지가 계속 실행됨. |
+| 4.8 | 씬 A/B를 2초 안에 10번 빠르게 전환. | 충돌·교착 없음, 페이지가 계속 렌더링됨, 로그에 절전/해제 오류 없음. |
 
-## 5. Ad blocking, filters, and extension features
+## 5. 광고 차단·필터·확장 기능
 
-| # | Step | Expected |
+| # | 단계 | 기대 결과 |
 |---|---|---|
-| 5.1 | First run with network available; wait 5–10 s after OBS start (or press "Update filters now"). | Filter status shows a recent "Last filter update" time; `%LocalAppData%\MuteAd\filter-cache\` contains text files for the enabled lists; `filter-settings.json` exists. |
-| 5.2 | Open a page with known ads/trackers (e.g., a Korean news page) with Block ads ON. | Ads are blocked at the network level (DevTools → Network shows `(blocked:other)` / HTTP 403 response from MuteAd for ad requests); "Blocked requests" count increases; page layout is intact. No anti-adblock JS hacks are added by MuteAd. |
-| 5.3 | Toggle Block ads OFF, reload page. | Ad requests are no longer blocked; count stops increasing. Toggle back ON: blocking resumes on next requests. |
-| 5.4 | Switch variant Standard → Unified → Classic. | Only one `filterslists-KO` list is active at a time; switching triggers a config rebuild (log) and the newly selected list is downloaded if not cached. |
-| 5.5 | Toggle EasyList / EasyPrivacy / Badware and verify each updates cache and blocking. | Toggling persists across OBS restart (`filter-settings.json`). |
-| 5.6 | Add a custom filter rule (e.g., `||example.com/ads.js`) and a custom list URL. | Rule blocks matching request after save/rebuild; custom URL is downloaded and cached. Remove them → blocking stops. |
-| 5.7 | Add site to whitelist (e.g., `example.com`), open that page. | No requests blocked on that page and count does not increase for it; other sites still blocked. |
-| 5.8 | Popup toggle ON: page calls `window.open()`. | Popup is blocked (no new window/controller). Toggle OFF: popup behaviour follows WebView2 default policy (no crash). |
-| 5.9 | Cosmetic CSS ON: open a page with common ad selectors. | Ad containers are hidden via injected CSS; toggle OFF → elements reappear after reload. No page script is injected other than CSS + read-only realtime counter hook. |
-| 5.10 | Disconnect network, delete `%LocalAppData%\MuteAd\filter-cache`, restart OBS, open an ad test page. | Offline fallback rules load (log); doubleclick/ads domains still blocked; status shows appropriate "failed/offline" state without hanging or crashing. |
-| 5.11 | Simulate slow/invalid custom URL (e.g., `https://10.255.255.1/block.txt`). | Update completes within timeouts (≈20 s worst case) and logs a warning; UI remains responsive; existing engine snapshot is preserved. |
-| 5.12 | Custom CSS in source properties (`body { filter: hue-rotate(90deg); }`). | Style applies after page load and on reload; does not leak to other sources. |
-| 5.13 | Reload button. | Page reloads in place (count resets, visible quickly), no source re-creation. |
-| 5.14 | Restart OBS after lists are cached; then corrupt `%LocalAppData%\MuteAd\filter-cache\engine-*.bin` (truncate half) and restart again; then change a custom rule and restart. | Normal restart logs `바이너리 캐시 복원 완료` with a short restore time; corrupt cache logs fallback and rebuilds from `.txt`; changing a rule creates a new key/file and stale `engine-*.bin` is removed. |
+| 5.1 | 네트워크가 되는 상태에서 첫 실행 후 OBS 시작 5~10초 대기(또는 `필터 지금 업데이트`). | 필터 상태에 최근 "마지막 필터 업데이트" 시간이 표시됨. `%LocalAppData%\MuteAd\filter-cache\`에 활성 목록 `.txt` 파일들과 `engine-<키>.bin`이 생기고, 설정 파일 `filter-settings.json`은 OBS 모듈 설정 폴더(일반 설치 기준 `%APPDATA%\obs-studio\plugin_config\mutead\`)에 존재. |
+| 5.2 | 광고/트래커가 있는 페이지(예: 국내 뉴스 사이트)를 광고 차단 ON으로 연다. | 네트워크 단계에서 차단됨(DevTools → Network에서 광고 요청이 HTTP 403 응답 또는 차단됨으로 표시). "차단된 요청 수" 증가, 페이지 레이아웃 유지. MuteAd가 넣는 안티 애드블록 JS 핵은 없음. |
+| 5.3 | 광고 차단 OFF로 전환 후 페이지 새로고침. | 광고 요청이 더 이상 차단되지 않고 차단 수가 멈춤. 다시 ON: 다음 요청부터 차단 재개. |
+| 5.4 | 목록 종류 Standard → Unified → Classic 전환. | `filterslists-KO` 목록은 한 번에 하나만 활성. 전환 시 설정 재빌드 로그가 남고, 캐시에 없으면 새 목록을 내려받음. |
+| 5.5 | EasyList / EasyPrivacy / Badware 토글 후 각각 캐시와 차단 확인. | 토글이 OBS 재시작 후에도 유지됨(`filter-settings.json`). |
+| 5.6 | 커스텀 필터 규칙(예: `||example.com/ads.js`)과 사용자 필터 목록 URL 추가. | 저장/재빌드 후 규칙이 일치 요청을 막고, 사용자 URL은 내려받아 캐시됨. 제거하면 차단이 멈춤. |
+| 5.7 | 화이트리스트에 사이트(예: `example.com`)를 넣고 그 페이지를 연다. | 그 페이지에서는 요청이 차단되지 않고 차단 수도 늘지 않음. 다른 사이트는 계속 차단. |
+| 5.8 | 팝업 차단 ON: 페이지가 `window.open()` 호출. | 팝업이 차단됨(새 창/컨트롤러 없음). OFF: 팝업 동작은 WebView2 기본 정책을 따름(충돌 없음). |
+| 5.9 | 코스메틱 CSS ON: 흔한 광고 선택자가 있는 페이지를 연다. | 광고 컨테이너가 주입 CSS로 숨겨짐. OFF로 전환하면 새로고침 후 요소가 다시 나타남. 주입되는 페이지 스크립트는 CSS와 읽기 전용 실시간 카운터 훅뿐. |
+| 5.10 | 네트워크를 끄고 `%LocalAppData%\MuteAd\filter-cache`를 삭제한 뒤 OBS 재시작, 광고 테스트 페이지를 연다. | 오프라인 폴백 규칙이 로드됨(로그). doubleclick/ads 도메인은 여전히 차단되고, 상태가 적절한 "실패/오프라인" 상태를 보이며 멈추거나 충돌하지 않음. |
+| 5.11 | 느리거나 잘못된 사용자 URL 시뮬레이션(예: `https://10.255.255.1/block.txt`). | 타임아웃 안에 갱신이 끝나고(최악 ≈20초) 경고 로그가 남음. UI가 반응하고 기존 엔진 스냅샷은 보존됨. |
+| 5.12 | 소스 속성의 커스텀 CSS(`body { filter: hue-rotate(90deg); }`). | 페이지 로드 후와 새로고침 때 스타일이 적용되고 다른 소스로 새지 않음. |
+| 5.13 | `새로고침` 버튼. | 소스를 다시 만들지 않고 페이지가 제자리에서 새로고침됨(카운터 초기화, 빠르게 표시). |
+| 5.14 | 목록이 캐시된 뒤 OBS 재시작 → `%LocalAppData%\MuteAd\filter-cache\engine-*.bin`을 반으로 잘라 손상 → 다시 재시작 → 커스텀 규칙 변경 후 재시작. | 정상 재시작 로그에 `바이너리 캐시 복원 완료`와 짧은 복원 시간. 손상 캐시는 `.txt` 재파싱으로 폴백하고 재빌드. 규칙을 바꾸면 새 키/파일이 생기고 오래된 `engine-*.bin`은 제거됨. |
 
-## 6. Audio mixer integration
+## 6. 상호작용·한글 입력 (트랙 A / 트랙 B)
 
-| # | Step | Expected |
+준비: 텍스트 입력 상자(`<input>`/`<textarea>`)와 버튼이 있는 페이지, Windows 한국어 입력기
+(Microsoft 입력기) 사용. OBS UI 언어와 무관하게 한/영 전환(오른쪽 Alt 또는 한/영 키)이 되는지
+확인합니다.
+
+| # | 단계 | 기대 결과 |
 |---|---|---|
-| 6.1 | Add a source with an auto-playing audio page (Web Audio or `<audio autoplay>`), enable "Control audio via OBS" / check mixer. | MuteAd source appears in the OBS Audio Mixer; meter shows the page audio; monitor/record captures it with the video in sync (within a few tens of ms). |
-| 6.2 | Mute audio in page (set volume 0) or pause audio. | Level drops to silence; no stuck noise/DC. |
-| 6.3 | Remove the source while audio is playing. | No crash, no hang on source removal; WASAPI thread joins cleanly. |
-| 6.4 | Add two MuteAd sources to pages in the shared environment; play audio in one, then in the other. | Only one representative source outputs audio (no doubled/echoed sound); the source actually playing audio is auto-selected via `IsDocumentPlayingAudioChanged` and ownership moves to it. Log shows one `오디오 출력 소스 활성화 (PID=...)` per shared browser PID. |
-| 6.6 | Enable "독립 오디오 사용 (별도 볼륨 조절)" on source B only. | Source B recreates its controller in a separate `WebView2-isolated-<profile>` environment with its own browser/Audio Service PID; two OBS mixer entries appear and their volume sliders are independent. Source A stays in the shared environment. Disabling the checkbox returns B to the shared environment; no crash. |
-| 6.5 | Restart source by toggling Block ads ON/OFF or reloading page while audio running. | Audio resumes; no permanent silence or multiplied/overlapping audio streams on a single source. |
+| 6.1 | 트랙 A(마우스): 미리보기에서 소스를 우클릭 → `상호작용`(Interact) 창을 열고 링크 클릭·스크롤·입력 상자 클릭. | 클릭·더블클릭·휠이 페이지에 반영됨. 미리보기/Interact 창 어느 쪽 입력이든 `TouchInteraction`이 걸려 절전에서 즉시 깨어남. |
+| 6.2 | 트랙 A(ASCII 키보드): Interact 창에서 영문·숫자·Enter·Tab·Backspace·방향키 입력 후 포커스를 바깥으로 옮김. | 글자가 정상 입력되고, 포커스를 잃을 때 눌린 키가 풀림(키 눌림 고착 없음). |
+| 6.3 | 트랙 A(깨우기): 자동 절전인 소스를 숨긴 뒤 Interact 창을 열어 클릭/입력. | 새로고침 없이 페이지가 깨어나고 입력이 반영됨(로그에 절전 해제). |
+| 6.4 | 트랙 B(열기/닫기): 속성에서 `상호작용 창 열기 (한글 입력)` 클릭 → 다시 클릭(토글). | 제목이 `MuteAd 상호작용 창 (한글 입력)`인 최상위 창이 소스 크기로 열림. 미리보기도 같은 페이지를 계속 표시. 버튼을 다시 누르거나 창을 닫으면 창이 닫히고 미리보기가 잔상 없이 원래 캡처로 복귀. |
+| 6.5 | 트랙 B(한/영 전환·조합): 팝업 안 입력 상자를 클릭하고 한/영 키(또는 오른쪽 Alt)로 한국어로 바꿔 `한글 테스트` 입력. | 조합 중인 글자가 밑줄로 표시되다가 공백/Enter/다음 글자에서 정상 커밋됨. 자모 중복·누락 없음. 다시 한/영 키로 영문 전환도 즉시 반영. |
+| 6.6 | 트랙 B(실제 흐름): 검색창·채팅 입력창·로그인 아이디 칸에 한글을 입력하고 Enter로 전송. | 한글 입력과 전송이 모두 동작하고, 웹페이지의 IME 표시도 어긋나지 않음. |
+| 6.7 | 트랙 B(리사이즈): 팝업 창 크기를 크게/작게 드래그. | 내용이 새 클라이언트 크기로 재배치되고, 미리보기는 늘 소스 설정 크기를 꽉 채움(검은 여백·흐릿한 확대·잔상 없음). 최소 크기는 240×160. |
+| 6.8 | 트랙 B(Backspace 직후 클릭): 한글 조합을 Backspace로 지운 직후 150 ms 안에 빠르게 클릭. | 클릭이 80 ms 안에 지연 처리되어 정상 반영됨. 입력 유실·충돌 없음. |
+| 6.9 | 트랙 B(조합 중 포커스 잃음): 한글 조합 중에 다른 창을 클릭. | 조합이 취소/정리되고(고착된 조합 표시 없음) 충돌 없음. 팝업으로 돌아오면 다시 입력 가능. |
+| 6.10 | 트랙 B(조합 중 닫기): 한글 조합 중에 창 닫기(X/버튼). | 약 400 ms 안에 창이 닫히고 미리보기가 정상 복귀. 유령 프레임·중복 입력 없음. |
+| 6.11 | 트랙 B(절전 연동): 자동 절전인 소스를 숨긴 상태에서 팝업 열기 → 닫기. | 열 때 즉시 깨어나고(새로고침 없음), 닫은 뒤 절전 상태가 다시 평가됨. |
+| 6.12 | 트랙 B(독립 오디오 소스): `독립 오디오 사용`을 켠 소스에서도 팝업 입력. | 팝업이 정상 동작하고, 그 소스는 자기 프로필의 로그인을 따로 씀. |
 
-## 7. Recovery and robustness
+## 7. 오디오 믹서 연동
 
-| # | Step | Expected |
+| # | 단계 | 기대 결과 |
 |---|---|---|
-| 7.1 | Kill the WebView2 browser process in Task Manager (or use a test page that triggers `chrome://crash` equivalent via `window.location = 'about:crash'` if supported; otherwise end the `msedgewebview2.exe` browser process). | `ProcessFailed` is logged; MuteAd performs a bounded automatic recovery (recreate controller); source recovers or logs a clear error after 3 attempts in 60 s; OBS does not crash. |
-| 7.2 | Remove the source during recovery. | Clean teardown, no crash. |
-| 7.3 | Rapidly add/remove 5 sources in 10 s. | No deadlock; UI thread responsive; OBS clean log. |
-| 7.4 | Shut down OBS while 3 sources are active (one suspended, one playing audio). | Clean exit within ~5 s; log shows `[MuteAd] 플러그인 언로드 완료`; no crash dialog; no orphan `msedgewebview2.exe` processes after exit (check Task Manager). |
-| 7.5 | Test with WebView2 Runtime uninstalled (or on a clean VM without Evergreen Runtime). | OBS starts normally; log shows the friendly WebView2-missing message; MuteAd source is absent; no crash. |
-| 7.6 | Malformed URL in source (`not a url`, `javascript:alert(1)`, `file:///C:/Windows/System32/calc.exe`). | Rejected or normalized safely (http/https only for navigation); no crash; log explains. |
+| 7.1 | 자동 재생 오디오 페이지(Web Audio 또는 `<audio autoplay>`)로 소스를 추가하고 오디오 믹서를 확인. | OBS 오디오 믹서에 MuteAd 소스가 나타나고 미터가 움직이며, 모니터/녹화에 영상과 거의 같은 시점(수십 ms 이내)으로 오디오가 담김. |
+| 7.2 | 페이지에서 음소거(볼륨 0)하거나 일시정지. | 레벨이 무음으로 떨어지고 고착된 소음/DC가 없음. |
+| 7.3 | 오디오 재생 중 소스를 제거. | 충돌 없음, 소스 제거 시 멈춤 없음, WASAPI 스레드가 깔끔하게 join. |
+| 7.4 | 공유 환경의 소스 두 개에서 각각 페이지를 열어 한쪽 → 다른 쪽 순서로 오디오 재생. | 대표 소스 1개만 오디오를 출력(중복/에코 없음). 실제 재생 중인 소스가 `IsDocumentPlayingAudioChanged`로 자동 선택되고 소유권이 옮겨감. 로그에 공유 브라우저 PID당 `오디오 출력 소스 활성화 (PID=...)` 1회. |
+| 7.5 | 소스 B에만 `독립 오디오 사용 (별도 볼륨 조절)` 체크. | 소스 B가 별도 `WebView2-isolated-<profile>` 환경에서 자기 브라우저/Audio Service PID로 컨트롤러를 다시 만들고, OBS 믹서 항목이 두 개 생겨 볼륨 슬라이더가 따로 움직임. 소스 A는 공유 환경에 남음. 체크를 끄면 B가 공유 환경으로 돌아오고 충돌 없음. |
+| 7.6 | 오디오 재생 중 광고 차단 ON/OFF 전환이나 페이지 새로고침. | 오디오가 재개되고, 한 소스에서 영구 무음이나 중복/겹침 스트림이 생기지 않음. |
 
-## 8. Performance / resource measurements (i5-1340P + Iris Xe)
+## 8. 복구·견고성
 
-Take measurements with OBS 1080p60, one MuteAd source at 1280×720@30 unless stated.
+| # | 단계 | 기대 결과 |
+|---|---|---|
+| 8.1 | 작업 관리자에서 WebView2 브라우저 프로세스(`msedgewebview2.exe` 브라우저) 종료(또는 `window.location = 'about:crash'`를 시도하는 테스트 페이지, 안 되면 프로세스 종료). | `ProcessFailed`가 로그에 남고 상한이 있는 자동 복구를 수행(해당 환경의 컨트롤러 재생성; 독립 오디오 환경이면 그 환경만 재생성). 소스가 복구되거나 60초에 3회 시도 후 명확한 오류 로그. OBS는 충돌하지 않음. |
+| 8.2 | 복구 중에 소스를 제거. | 깔끔한 해체, 충돌 없음. |
+| 8.3 | 10초 안에 소스 5개를 빠르게 추가/제거. | 교착 없음, UI 스레드 반응, OBS 로그 깨끗함. |
+| 8.4 | 소스 3개(하나는 절전, 하나는 오디오 재생)가 활성인 상태에서 OBS 종료. | 약 5초 안에 정상 종료. 로그에 `[MuteAd] 플러그인 언로드 완료`. 충돌 대화상자 없음. 종료 후 `msedgewebview2.exe` 좀비 프로세스 없음(작업 관리자 확인). |
+| 8.5 | WebView2 Runtime이 없는 환경(제거 또는 깨끗한 VM)에서 테스트. | OBS는 정상 시작되고 로그에 WebView2가 없다는 친절한 안내가 남으며 MuteAd 소스가 나타나지 않음. 충돌 없음. |
+| 8.6 | 잘못된 URL 입력(`not a url`, `javascript:alert(1)`, `file:///C:/Windows/System32/calc.exe`). | 안전하게 거부되거나 정규화됨(탐색은 http/https만 허용). 충돌 없고 로그가 이유를 설명. |
 
-| # | Metric | How to measure | Target / record |
+## 9. 성능 / 자원 측정 (기준 PC: Intel Iris Xe / 16GB RAM 노트북)
+
+> 기준 PC는 실측 환경일 뿐이며, 플러그인은 표준 D3D11 + WGC만 사용하므로 NVIDIA · AMD · Intel
+> 모두 지원합니다. 측정 시 특별한 언급이 없으면 OBS 1080p60, MuteAd 소스 1개 1280×720@30.
+> Windows GUI 실측이 아직 없는 항목은 빈칸(`___`)으로 두고 직접 기록합니다.
+
+| # | 지표 | 측정 방법 | 목표 / 기록 |
 |---|---|---|---|
-| 8.1 | Idle CPU of WebView2 processes (static page, hidden vs visible). | Task Manager → Details → `msedgewebview2.exe` (browser + renderer). | Hidden Auto with no audio/WS: near 0% CPU. Record: visible `___%`, hidden `___%`. |
-| 8.2 | Idle GPU usage with OBS only. | Task Manager → Performance → GPU (3D). | Record: static page `___%`, animated page `___%`. |
-| 8.3 | OBS dropped frames during 5 min stream/record with animation. | OBS Stats window (`Frames missed due to rendering lag` / `Skipped frames due to encoding lag`). | 0% rendering lag; 0 skipped. Record: `___`. |
-| 8.4 | Memory footprint. | Task Manager → `msedgewebview2.exe` working set + OBS private bytes, 1 vs 3 sources. | Record: 1 source `___ MB`, 3 sources `___ MB`. |
-| 8.5 | Source add time to first frame. | Log timestamps / visual. | First frame within ~2–3 s after source creation. |
-| 8.6 | Suspend/resume wake latency. | Toggle scenes; time until page visible. | ≤ 300 ms perceived; no white flash / refresh. |
-| 8.7 | Audio sync. | Record a page that flashes and beeps together; inspect A/V sync in a frame-accurate editor. | Within 1 frame at 60 fps (±16 ms) or better; record: `___ ms`. |
-| 8.8 | Filter parse vs binary cache restore time (real logs: `필터 목록 파싱(.txt)으로 엔진 빌드 완료` vs `바이너리 캐시 복원 완료`). | Read OBS log after cold start (no binary cache) and warm start. | Local Linux x86_64 release benchmark (3 lists, ~150k rules): `.txt` parse median 80.1 ms (min 73.8 ms) vs binary restore median 6.1 ms (min 6.1 ms), snapshot 7,085,336 bytes (~13× faster). Record Windows numbers: parse `___ ms`, restore `___ ms`. |
-| 8.9 | DLL size before/after final optimization. | Compare `mutead.dll` size in previous vs new artifact. | Before: 3,417,600 bytes (run 52873272307). After: record from latest artifact (`___ bytes`). |
+| 9.1 | WebView2 프로세스의 유휴 CPU(정적 페이지, 숨김 vs 보임). | 작업 관리자 → 세부 정보 → `msedgewebview2.exe`(브라우저 + 렌더러). | 오디오/WS 없는 자동 절전 숨김: CPU 거의 0%. 기록: 보임 `___ %`, 숨김 `___ %`. |
+| 9.2 | OBS만 켠 상태의 유휴 GPU 사용량. | 작업 관리자 → 성능 → GPU(3D). | 기록: 정적 페이지 `___ %`, 애니메이션 페이지 `___ %`. |
+| 9.3 | 애니메이션 페이지로 5분 방송/녹화 중 OBS 드롭 프레임. | OBS 통계 창(`Frames missed due to rendering lag` / `Skipped frames due to encoding lag`). | 렌더링 지연 0%, 스킵 0. 기록: `___`. |
+| 9.4 | 메모리 사용량. | 작업 관리자 → `msedgewebview2.exe` 작업 집합 + OBS private bytes, 소스 1개 vs 3개. | 기록: 1개 `___ MB`, 3개 `___ MB`. |
+| 9.5 | 소스 추가 → 첫 프레임까지 시간. | 로그 타임스탬프 / 눈으로 확인. | 소스 생성 후 약 2~3초 안에 첫 프레임. 기록: `___ ms`. |
+| 9.6 | 절전/해제 깨우기 지연. | 씬 전환 후 페이지가 보일 때까지 시간. | 체감 ≤ 300 ms; 흰 화면 깜빡임/새로고침 없음. 기록: `___ ms`. |
+| 9.7 | 오디오 동기화. | 깜빡임과 삐 소리가 함께 나는 페이지를 녹화해 프레임 단위 편집기에서 A/V 동기 확인. | 60 fps 기준 1프레임(±16 ms) 이내가 이상적. 기록: `___ ms`. |
+| 9.8 | 필터 파싱 vs 바이너리 캐시 복원 시간 (실제 로그: `필터 목록 파싱(.txt)으로 엔진 빌드 완료` vs `바이너리 캐시 복원 완료`). | 콜드 스타트(바이너리 캐시 없음)와 웜 스타트 후 OBS 로그 확인. | 로컬 Linux x86_64 릴리스 벤치(기본 목록 3종, 약 15만 규칙): `.txt` 파싱 중앙값 **80.1 ms**(최소 73.8 ms) vs 바이너리 복원 중앙값 **6.1 ms**(최소 6.1 ms), 스냅샷 7,085,336 B(약 13배 빠름). Windows 수치 기록: 파싱 `___ ms`, 복원 `___ ms`. |
+| 9.9 | 최적화 전/후 `mutead.dll` 크기. | 이전 아티팩트와 최신 아티팩트의 `mutead.dll` 크기 비교. | 최적화 전: **3,417,600 B**(CI run 52873272307, 첫 Windows 빌드). **v0.1.0**: **3,540,992 B**(v0.1.0 아티팩트, CI run 52995067132; `obs-studio/plugins/mutead/mutead.dll`과 `bin/64bit/mutead.dll`이 동일 파일). 새 빌드가 나오면 최신 아티팩트에서 다시 기록: `___ B`. |
 
-## 9. Sign-off checklist
+## 10. 최종 확인 (사인오프)
 
-- [ ] Section 2–7 passed (list any deviations with OBS log excerpts).
-- [ ] Section 8 numbers recorded.
-- [ ] `%LocalAppData%\MuteAd\WebView2` and `filter-cache` cleaned up after testing (optional).
-- [ ] Tester / date / OBS version / WebView2 version / GPU driver version recorded:
+- [ ] 2~8장 통과 (편차가 있으면 OBS 로그 발췌와 함께 기록).
+- [ ] 9장 수치 기록 완료.
+- [ ] 테스트 후 `%LocalAppData%\MuteAd\WebView2`와 `filter-cache` 정리(선택).
+- [ ] 테스터 / 날짜 / OBS 버전 / WebView2 버전 / GPU 드라이버 버전 기록:
 
 ```
 Tester:          ______________________
 Date:            ______________________
 OBS version:     ______________________
+Install path:    ______________________  (ProgramData / Portable / OBS_PLUGINS_PATH)
 WebView2 ver.:   ______________________
-GPU driver:      ______________________
+GPU / driver:    ______________________
 Result:          PASS / PASS WITH NOTES / FAIL
 Notes:
 ```
