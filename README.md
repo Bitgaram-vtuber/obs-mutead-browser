@@ -76,7 +76,7 @@ OBS에서 **`MuteAd 브라우저 (광고 차단)`** 소스를 추가하고 **속
 - **`새로고침`** — 페이지가 멈추거나 바뀐 내용을 다시 불러올 때 콕 누르세요.
 
 ### 2. 🛡️ 광고·트래커 차단 & 필터 — *엔진 1개로 모든 소스 공유*
-> **핵심:** 소스를 여러 개 띄워도 필터 엔진 **1개만 공유**해서 메모리를 아껴 줍니다! *(설정 저장: `%LocalAppData%\MuteAd\filter-settings.json`)*
+> **핵심:** 소스를 여러 개 띄워도 필터 엔진 **1개만 공유**해서 메모리를 아껴 줍니다! *(설정 저장: `%APPDATA%\obs-studio\plugin_config\mutead\filter-settings.json`)*
 
 - **`광고 및 추적기 차단`** — 전체 차단 ON/OFF 메인 스위치입니다.
 - **`filterslists-KO 목록 종류`** *(택 1)*: **Standard(권장, 기본 ON)** 한국어 최적 균형 · **Unified** 통합 · **Classic** 클래식
@@ -253,7 +253,7 @@ OBS는 신형 SDK로 빌드된 플러그인만 구형 OBS에서 거부하고, �
 | 지표 | 이전 | 현재 | 측정 기준 |
 | --- | --- | --- | --- |
 | 필터 초기화 속도 | **80.1 ms** (`.txt` 파싱) | **6.1 ms** (바이너리 캐시 복원) | **약 13× 빨라짐** *(Linux x86_64 release, 기본 목록 3종 ~150,366줄, 5회 중앙값, 스냅샷 7,085,336 B)* |
-| `mutead.dll` 크기 | 3,417,600 B | 3,539,968 B | Windows x64 Release CI 기준 *(캐시 FFI · 오디오 분리 · M8 안정화 포함)* |
+| `mutead.dll` 크기 | 3,417,600 B | 3,540,992 B | Windows x64 Release CI 기준 *(캐시 FFI · 오디오 분리 · M8 안정화 포함)* |
 | Rust 단위 테스트 | 20 / 20 | **25 / 25** | `cargo test --workspace --locked` 통과 |
 
 > ※ 필터 파싱 수치는 동일 순수 Rust 코어의 Linux release 벤치마크이고, DLL 크기는 GitHub Actions Windows x64 아티팩트 실측값입니다.

@@ -72,7 +72,7 @@ Every control you see inside **Properties** of **`MuteAd Browser (Ad-Block)`**, 
 - **`Reload page`** — refresh the page with one click.
 
 ### 2. 🛡️ Ad & Tracker Blocking — *one shared engine for every source*
-> **Neat detail:** even with multiple MuteAd sources, only **one** Rust filter engine runs in memory. *(Settings saved at `%LocalAppData%\MuteAd\filter-settings.json`.)*
+> **Neat detail:** even with multiple MuteAd sources, only **one** Rust filter engine runs in memory. *(Settings saved at `%APPDATA%\obs-studio\plugin_config\mutead\filter-settings.json`.)*
 
 - **`Block ads and trackers`** — master ON/OFF switch.
 - **`filterslists-KO` variant** *(choose one)*: **Standard (recommended, default ON)** · **Unified** · **Classic**
@@ -219,7 +219,7 @@ OBS allows plugins built with older SDKs to load on newer OBS versions (only rej
 | Metric | Before | After | Notes |
 | --- | --- | --- | --- |
 | Filter startup | **80.1 ms** (`.txt` parse) | **6.1 ms** (binary snapshot restore) | **~13× faster** *(Linux x86_64 release benchmark, 3 default lists, ~150,366 lines, median of 5, snapshot 7,085,336 B)* |
-| `mutead.dll` size | 3,417,600 B | 3,539,968 B | Windows x64 Release CI *(includes cache FFI, audio isolation, and stability fixes)* |
+| `mutead.dll` size | 3,417,600 B | 3,540,992 B | Windows x64 Release CI *(includes cache FFI, audio isolation, and stability fixes)* |
 | Rust unit tests | 20 / 20 | **25 / 25** | `cargo test --workspace --locked` |
 
 ---
