@@ -658,7 +658,13 @@ void WgcCapture::AcknowledgeGeneration(uint64_t generation)
 {
 	if (!core_)
 		return;
-	core_->consumer_acked_generation.fetch_max(generation, std::memory_order_acq_rel);
+	// C++20 std::atomic has no fetch_max on MSVC, so update the high-water mark with CAS.
+	uint64_t previous = core_->consumer_acked_generation.load(std::memory_order_relaxed);
+	while (previous < generation &&
+	       !core_->consumer_acked_generation.compare_exchange_weak(previous, generation,
+								      std::memory_order_acq_rel,
+								      std::memory_order_relaxed)) {
+	}
 	std::deque<Core::RetiredSlots> expired;
 	{
 		std::lock_guard<std::mutex> lock(core_->retired_mutex);
