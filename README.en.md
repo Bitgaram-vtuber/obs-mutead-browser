@@ -1,6 +1,6 @@
 # 🔇 MuteAd — An Ad-Blocking Browser Source for OBS Studio
 
-> **"That awkward moment when an ad suddenly pops up live on stream… over."**
+> **"That awkward moment when an ad suddenly pops up live on stream… gone for good."**
 >
 > Instead of bundling another Chromium copy, MuteAd pairs the **Microsoft Edge WebView2 Evergreen Runtime** already on Windows with Rust's **`adblock-rust`** engine—**blocking ads and trackers before they even render, keeping CJK/Korean IME smooth, and sleeping automatically when hidden.**
 
@@ -69,7 +69,7 @@ Every control you see inside **Properties** of **`MuteAd Browser (Ad-Block)`**, 
 - **`FPS limit`** — cap frame rate; lowering it for static pages keeps laptops cool and light.
 - **`Transparent background`** — drop the page background so overlays/chat widgets float right over your scene.
 - **`Custom CSS`** — tweak fonts, colors, or spacing on the fly.
-- **`Reload`** — refresh the page with one click.
+- **`Reload page`** — refresh the page with one click.
 
 ### 2. 🛡️ Ad & Tracker Blocking — *one shared engine for every source*
 > **Neat detail:** even with multiple MuteAd sources, only **one** Rust filter engine runs in memory. *(Settings saved at `%LocalAppData%\MuteAd\filter-settings.json`.)*
@@ -79,20 +79,20 @@ Every control you see inside **Properties** of **`MuteAd Browser (Ad-Block)`**, 
 - **`EasyList` (default ON)** — classic global ad filter list.
 - **`EasyPrivacy` (default ON)** — blocks tracking scripts and analytics beacons.
 - **`uBlock Filters / Badware` (optional)** — extra protection against malicious/shady sites.
-- **`Block popups`** — stops surprise popup windows mid-stream.
-- **`Minimal cosmetic CSS` (default ON)** — collapses empty spaces left behind by blocked ads.
-- **`Custom filter list URLs` · `Custom rules` · `Per-site whitelist`** — add your own lists/rules, or exempt a site that breaks.
-- **`Update filters now` / `Filter status`** — refreshes automatically **shortly after startup + every 6 hours**, or anytime on demand.
+- **`Block pop-ups`** — stops surprise popup windows mid-stream.
+- **`Hide ad elements with cosmetic CSS` (default ON)** — collapses empty spaces left behind by blocked ads.
+- **`Additional filter list URLs` · `Custom filter rules` · `Whitelisted sites`** — add your own lists/rules, or exempt a site that breaks.
+- **`Update filters now` / `Filter list status`** — refreshes automatically **shortly after startup + every 6 hours**, or anytime on demand.
 - **`Blocked requests`** — live count of ads and trackers MuteAd quietly stopped. *(Strangely satisfying to watch!)*
 
 ### 3. ⌨️ Interaction & CJK/Korean IME — *typing actually works*
-- **`Interact window (Korean IME)`** — opens a **native Windows Win32 popup**!
+- **`Open Interact Window (IME)`** — opens a **native Windows Win32 popup**!
   - OBS's built-in Qt Interact window can't reliably relay CJK/Korean IME composition. This native popup lets Hangul/CJK switching and composition work normally for logins, search, and chat.
   - Log in once in the default environment and it carries over to every other default MuteAd source.
 
 ### 4. 😴 Smart Auto-Suspend — *takes a nap when you're not looking*
 - **`Auto` (recommended)** — when a source is hidden, if **audio or WebSocket/EventSource** is still active, MuteAd pauses only capture and drops memory target to `Low` (connections stay alive!). Otherwise it calls `TrySuspend()` and wakes back up via `Resume()` **without reloading**.
-- **`Always full sleep`** — always suspend when hidden for maximum CPU/RAM savings.
+- **`Always sleep fully`** — always suspend when hidden for maximum CPU/RAM savings.
 - **`Never sleep`** — keep running normally even while hidden.
 
 ### 5. 🔊 Automatic Audio & Optional Isolation — *no echo by default*
@@ -195,10 +195,10 @@ setx OBS_PLUGINS_PATH C:\MuteAd\plugins
 Yes—100% free and open-source (`0BSD`).
 
 **A site looks broken.**
-A filter rule might be too aggressive. Add the domain to **Per-site whitelist**, or temporarily toggle off **Minimal cosmetic CSS** / **Block ads and trackers**.
+A filter rule might be too aggressive. Add the domain to **Whitelisted sites**, or temporarily toggle off **Hide ad elements with cosmetic CSS** / **Block ads and trackers**.
 
 **Typing Korean/CJK or logging in acts weird.**
-Use the **`Interact window (Korean IME)`** button inside the source's properties instead of OBS's built-in Interact window.
+Use the **`Open Interact Window (IME)`** button inside the source's properties instead of OBS's built-in Interact window.
 
 **Enabling `Use isolated audio` signed me out.**
 Expected! Audio isolation requires a separate WebView2 `UserDataFolder`, so that source starts with a fresh profile.
@@ -219,7 +219,7 @@ OBS allows plugins built with older SDKs to load on newer OBS versions (only rej
 | Metric | Before | After | Notes |
 | --- | --- | --- | --- |
 | Filter startup | **80.1 ms** (`.txt` parse) | **6.1 ms** (binary snapshot restore) | **~13× faster** *(Linux x86_64 release benchmark, 3 default lists, ~150,366 lines, median of 5, snapshot 7,085,336 B)* |
-| `mutead.dll` size | 3,417,600 B | 3,539,968 B | Windows x64 Release CI *(includes cache FFI, audio isolation, M8 review fixes)* |
+| `mutead.dll` size | 3,417,600 B | 3,539,968 B | Windows x64 Release CI *(includes cache FFI, audio isolation, and stability fixes)* |
 | Rust unit tests | 20 / 20 | **25 / 25** | `cargo test --workspace --locked` |
 
 ---
