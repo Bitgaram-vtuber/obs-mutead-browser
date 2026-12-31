@@ -868,7 +868,7 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	session.env_ref.Reset();
 
 	// Popup window (if any) must be gone before the controller is closed or the session erased.
-	DestroyPopupWindowOnly(session);
+	DestroyPopupWindowOnly(&session);
 	KillTimer(session.host_window, kDeferredMouseTimerId);
 	KillTimer(session.host_window, kInteractionTimerId);
 	session.pending_mouse.clear();
