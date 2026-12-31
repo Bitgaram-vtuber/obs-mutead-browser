@@ -6,16 +6,29 @@
 > **광고·트래커는 뜨기도 전에 컷, 한글 입력은 네이티브로 깔끔하게, 안 쓸 땐 알아서 절전까지** 해 주는
 > OBS Studio 33.x용 무료·오픈소스 플러그인입니다.
 
-![Platform](https://img.shields.io/badge/Windows-x64-18181B?style=flat-square&logo=windows&logoColor=white&labelColor=27272A)
-![OBS Studio](https://img.shields.io/badge/OBS_Studio-33.0.3%2B-18181B?style=flat-square&logo=obsstudio&logoColor=white&labelColor=27272A)
-![Engine](https://img.shields.io/badge/Engine-WebView2_%2B_adblock--rust-18181B?style=flat-square&logo=rust&logoColor=white&labelColor=27272A)
-![License](https://img.shields.io/badge/License-0BSD-18181B?style=flat-square&labelColor=27272A)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Platform-Windows%20x64-0078D6.svg?variant=outline&logo=windows&mode=dark" />
+  <img alt="Platform: Windows x64" src="https://shieldcn.dev/badge/Platform-Windows%20x64-0078D6.svg?variant=outline&logo=windows&mode=light" />
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/OBS%20Studio-33.0.3%2B-302E31.svg?variant=outline&logo=obsstudio&mode=dark" />
+  <img alt="OBS Studio: 33.0.3+" src="https://shieldcn.dev/badge/OBS%20Studio-33.0.3%2B-302E31.svg?variant=outline&logo=obsstudio&mode=light" />
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Engine-WebView2%20%2B%20adblock--rust-F74C00.svg?variant=outline&logo=rust&mode=dark" />
+  <img alt="Engine: WebView2 + adblock-rust" src="https://shieldcn.dev/badge/Engine-WebView2%20%2B%20adblock--rust-F74C00.svg?variant=outline&logo=rust&mode=light" />
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/License-0BSD-2EA043.svg?variant=outline&mode=dark" />
+  <img alt="License: 0BSD" src="https://shieldcn.dev/badge/License-0BSD-2EA043.svg?variant=outline&mode=light" />
+</picture>
 
 **한국어** | [English](README.en.md)
 
-> **🌍 Looking for English?**
-> MuteAd is designed for **global streamers too** — full English UI (`en-US`), EasyList/EasyPrivacy, and custom filter URLs are built right in.
-> Please see the dedicated English guide here: **[README.en.md →](README.en.md)**
+> **🌍 Hi there! Looking for English?**
+> Welcome! MuteAd was made with **streamers everywhere** in mind — not just in Korea.
+> It comes with a **full English UI (`en-US`)**, **EasyList & EasyPrivacy** ready out of the box, and support for your own custom filter URLs.
+> Feel right at home and jump into our friendly English guide here: **[Read README.en.md →](README.en.md)**
 
 [왜 만들었나요?](#-왜-만들었나요) · [다른 방법과 비교](#-다른-방법과-뭐가-좋나요) · [기능 하나하나 소개](#-기능-하나하나-소개) · [솔직한 개발기](#-솔직한-개발자-이야기--어쩔-수-없었어요) · [설치법](#-설치-방법-처음-까는-분도-그대로-따라-하세요) · [FAQ](#-자주-묻는-질문-FAQ) · [출처·라이선스·감사](#-출처--라이선스--진심으로-감사한-분들)
 
