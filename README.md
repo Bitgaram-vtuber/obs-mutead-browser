@@ -161,7 +161,6 @@ OBS에서 **`MuteAd 브라우저 (광고 차단)`** 소스를 추가하고 **속
 
 ### 1️⃣ 파일 내려받기 & 압축 풀기
 1. GitHub **Releases** (또는 Actions 아티팩트)에서 **`MuteAd-windows-x64.zip`**을 내려받습니다.
-   - *(※ Actions 아티팩트 zip은 안에 `MuteAd-windows-x64.zip`이 한 번 더 들어 있을 수 있어요. 그 안의 zip도 한 번 더 풀어 주세요!)*
 2. 압축을 풀면 **`obs-studio` → `plugins` → `mutead`** 폴더가 나옵니다.
    - 우리가 복사할 폴더는 바로 이 **`mutead` 폴더 통째로**입니다!
 
@@ -283,7 +282,7 @@ cmake --build build --config Release --parallel
 cmake --install build --config Release --prefix staging
 ```
 
-GitHub Actions(`.github/workflows/build-windows.yml`)가 push마다 테스트·빌드·`MuteAd-windows-x64.zip` 패키징을 자동 수행하며, `v*` 태그를 push하면 GitHub Release가 자동 생성됩니다.
+GitHub Actions(`.github/workflows/build-windows.yml`)가 push마다 테스트·빌드·`MuteAd-windows-x64` 아티팩트 업로드를 자동 수행하며(아티팩트 다운로드 시 단일 `MuteAd-windows-x64.zip`), GitHub Release는 Releases 페이지에서 수동으로 게시합니다.
 
 ---
 

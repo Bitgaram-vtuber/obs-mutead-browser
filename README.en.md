@@ -148,7 +148,6 @@ Per OBS's official policy ([*Legacy Plugin Developer Info*](https://obsproject.c
 
 ### Step 1 — Download & unzip
 1. Download **`MuteAd-windows-x64.zip`** from GitHub **Releases** (or Actions artifacts).
-   - *(Tip: GitHub Actions artifacts sometimes wrap a zip inside a zip—extract twice if needed.)*
 2. Inside, you'll find **`obs-studio` → `plugins` → `mutead`**. That whole **`mutead`** folder is what you copy!
 
 ### Step 2 — Put it in the right place (pick ONE)
@@ -247,7 +246,7 @@ cmake --build build --config Release --parallel
 cmake --install build --config Release --prefix staging
 ```
 
-Every push triggers `.github/workflows/build-windows.yml` to test, build, and upload `MuteAd-windows-x64.zip`. Pushing a `v*` tag automatically publishes a GitHub Release.
+Every push triggers `.github/workflows/build-windows.yml` to test, build, and upload the `MuteAd-windows-x64` artifact (a single clean `MuteAd-windows-x64.zip`). GitHub Releases are published manually from the Releases page.
 
 ---
 
