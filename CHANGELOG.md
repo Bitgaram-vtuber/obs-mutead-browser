@@ -10,6 +10,12 @@ MuteAd의 주요 변경 사항을 기록합니다. 형식은
 
 ### 변경
 
+- **라이선스:** 저장소 라이선스를 `0BSD`에서 **Blue Oak Model License 1.0.0 (`BlueOak-1.0.0`)**으로
+  전환했습니다. `LICENSE`에는 공식 원문을 수정 없이 그대로 담았고, `README.md`·`README.en.md`
+  배지와 라이선스 안내, `THIRD_PARTY_NOTICES.md`, `Cargo.toml`의 SPDX 식별자, `src/`·
+  `CMakeLists.txt`의 SPDX 헤더도 모두 `BlueOak-1.0.0`으로 맞췄습니다. `v0.1.0` 태그와 릴리스는
+  역사적 기록으로서 `0BSD`를 그대로 유지하며, `BlueOak-1.0.0`은 다음 릴리스(`v0.1.1`)부터
+  적용됩니다.
 - **필터:** 기본 `filterslists-KO` 목록을 **Standard → Unified**로 전환했습니다. 공식 문서 기준
   Unified는 Standard 규칙에 YouTube 등 주요 국제 사이트 대응을 더한 목록입니다. Rust
   `ListVariant::default()`, C++ 설정 기본값(`unified`), 속성 드롭다운 순서(Unified → Standard →

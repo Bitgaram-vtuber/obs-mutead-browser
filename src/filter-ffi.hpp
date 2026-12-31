@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: 0BSD
+// SPDX-License-Identifier: BlueOak-1.0.0
 // Thin C++ wrapper around the Rust `mutead-filter-ffi` C ABI.
 
 #pragma once

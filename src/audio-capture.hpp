@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: 0BSD
+// SPDX-License-Identifier: BlueOak-1.0.0
 // WASAPI process-loopback audio capture (Windows 10 2004+) for the WebView2 browser process.
 //
 // A dedicated MTA thread activates VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK for the browser

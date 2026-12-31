@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: 0BSD
+// SPDX-License-Identifier: BlueOak-1.0.0
 // Process-wide filter configuration, cache and background updater.
 
 #pragma once

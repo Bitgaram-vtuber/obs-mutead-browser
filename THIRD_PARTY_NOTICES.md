@@ -1,7 +1,7 @@
 # Third-Party Notices
 
-MuteAd (`Bitgaram-vtuber/obs-mutead-browser`) is released under the BSD Zero Clause
-License (see `LICENSE`). It does **not** copy, fork or derive from obs-browser,
+MuteAd (`Bitgaram-vtuber/obs-mutead-browser`) is released under the Blue Oak Model License
+1.0.0 (`BlueOak-1.0.0`, see `LICENSE`). It does **not** copy, fork or derive from obs-browser,
 obs-plugintemplate, or any other GPL-licensed OBS Studio source code. It uses the public
 OBS Studio plugin API (`libobs`) and interacts with third-party components listed below.
 

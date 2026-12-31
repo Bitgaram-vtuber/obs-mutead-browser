@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: 0BSD
+// SPDX-License-Identifier: BlueOak-1.0.0
 // MuteAd common utilities (UTF conversions, paths, small JSON helpers, logging).
 
 #pragma once

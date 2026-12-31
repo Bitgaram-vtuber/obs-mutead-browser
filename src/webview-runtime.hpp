@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: 0BSD
+// SPDX-License-Identifier: BlueOak-1.0.0
 // Process-wide WebView2 (Evergreen runtime) coordinator.
 //
 // One STA UI thread owns the shared CoreWebView2Environment (single-flight creation) and

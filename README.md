@@ -19,8 +19,8 @@
   <img alt="Engine: WebView2 + adblock-rust" src="https://shieldcn.dev/badge/Engine-WebView2%20%2B%20adblock--rust-F74C00.svg?variant=outline&logo=rust&mode=light" />
 </picture>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/License-0BSD-2EA043.svg?variant=outline&mode=dark" />
-  <img alt="License: 0BSD" src="https://shieldcn.dev/badge/License-0BSD-2EA043.svg?variant=outline&mode=light" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/License-BlueOak--1.0.0-2EA043.svg?variant=outline&mode=dark" />
+  <img alt="License: BlueOak-1.0.0" src="https://shieldcn.dev/badge/License-BlueOak--1.0.0-2EA043.svg?variant=outline&mode=light" />
 </picture>
 
 **한국어** | [English](README.en.md)
@@ -225,7 +225,7 @@ obs-studio\
 ## ❓ 자주 묻는 질문 (FAQ)
 
 **Q. 정말 0원 무료인가요?**
-네! 완전 무료이고 오픈소스(`0BSD`)입니다.
+네! 완전 무료이고 오픈소스(`BlueOak-1.0.0`)입니다.
 
 **Q. 어떤 사이트는 화면이 깨져 보여요.**
 광고 차단 규칙이 정상 요소까지 건드린 경우일 수 있어요. 속성에서 **`사이트별 화이트리스트`**에 그 사이트 도메인을 넣거나, **`최소 코스메틱 CSS`** / **`광고 및 추적기 차단`**을 잠깐 꺼서 확인해 보세요.
@@ -288,9 +288,11 @@ GitHub Actions(`.github/workflows/build-windows.yml`)가 push마다 테스트·�
 
 ## 📜 출처 · 라이선스 · 진심으로 감사한 분들
 
-> **MuteAd 본체 라이선스:** **[BSD Zero Clause License (0BSD)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
+> **MuteAd 본체 라이선스:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
 >
 > MuteAd는 `obs-browser`, `obs-plugintemplate` 등 GPL 라이선스의 OBS 소스 코드를 복사·포크·파생하지 않고, 공개된 `libobs` 플러그인 API만 사용해 독립적으로 작성했습니다.
+>
+> 이 프로젝트는 정말 많은 고민과 시행착오 끝에 어렵게 만들었습니다. `BlueOak-1.0.0` 범위 안에서 자유롭게 사용해 주시되, 세상을 조금 더 이롭게 하는 데 보태어 주시면 큰 힘이 됩니다. 실수로 라이선스 표기를 빠뜨리셨더라도 30일 안에만 챙겨 주시면 언제든 괜찮습니다!
 
 ### 함께 활용한 오픈소스 · SDK (출처 & 라이선스 & 감사)
 

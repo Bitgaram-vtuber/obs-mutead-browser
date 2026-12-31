@@ -17,8 +17,8 @@
   <img alt="Engine: WebView2 + adblock-rust" src="https://shieldcn.dev/badge/Engine-WebView2%20%2B%20adblock--rust-F74C00.svg?variant=outline&logo=rust&mode=light" />
 </picture>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/License-0BSD-2EA043.svg?variant=outline&mode=dark" />
-  <img alt="License: 0BSD" src="https://shieldcn.dev/badge/License-0BSD-2EA043.svg?variant=outline&mode=light" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/License-BlueOak--1.0.0-2EA043.svg?variant=outline&mode=dark" />
+  <img alt="License: BlueOak-1.0.0" src="https://shieldcn.dev/badge/License-BlueOak--1.0.0-2EA043.svg?variant=outline&mode=light" />
 </picture>
 
 [한국어](README.md) | **English**
@@ -191,7 +191,7 @@ setx OBS_PLUGINS_PATH C:\MuteAd\plugins
 ## ❓ FAQ
 
 **Is it really free?**
-Yes—100% free and open-source (`0BSD`).
+Yes—100% free and open-source (`BlueOak-1.0.0`).
 
 **A site looks broken.**
 A filter rule might be too aggressive. Add the domain to **Whitelisted sites**, or temporarily toggle off **Hide ad elements with cosmetic CSS** / **Block ads and trackers**.
@@ -252,9 +252,11 @@ Every push triggers `.github/workflows/build-windows.yml` to test, build, and up
 
 ## 📜 Sources, Licenses & Heartfelt Thanks
 
-> **MuteAd license:** **[BSD Zero Clause License (0BSD)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
+> **MuteAd license:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
 >
 > MuteAd does **not** copy, fork, or derive from GPL OBS source code (`obs-browser`, `obs-plugintemplate`, etc.). It is written independently against the public `libobs` plugin API.
+>
+> This project took a great deal of thought, trial and error, and hard work to build. You are free to use it under `BlueOak-1.0.0`, and it would mean a lot if you put it to good use in ways that make the world a little better. Even if you accidentally leave out the license notice, everything is completely fine as long as you add it within 30 days!
 
 ### Open-Source & SDK Dependencies
 
