@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <string>
@@ -89,7 +90,7 @@ private:
 	mutable std::mutex retry_m_;
 	std::map<std::string, RetryEntry> retry_;
 	void ClearRetry(const std::string &key);
-	UINT ScheduleRetry(const std::string &key);
+	uint32_t ScheduleRetry(const std::string &key);
 	std::chrono::steady_clock::time_point NextRetryDeadline() const;
 };
 

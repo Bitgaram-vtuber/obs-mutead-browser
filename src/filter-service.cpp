@@ -506,15 +506,16 @@ void FilterService::ClearRetry(const std::string &key)
 	retry_.erase(key);
 }
 
-UINT FilterService::ScheduleRetry(const std::string &key)
+uint32_t FilterService::ScheduleRetry(const std::string &key)
 {
 	std::lock_guard<std::mutex> lock(retry_m_);
 	RetryEntry &entry = retry_[key];
 	entry.attempt += 1;
 	// 15s -> 30s -> 60s -> 120s, capped at 120s.
 	static constexpr int kDelaysSeconds[] = {15, 30, 60, 120};
-	const int index = std::min<int>(entry.attempt - 1, static_cast<int>(ARRAYSIZE(kDelaysSeconds)) - 1);
-	const UINT delay = static_cast<UINT>(kDelaysSeconds[index]);
+	constexpr int kDelayCount = static_cast<int>(sizeof(kDelaysSeconds) / sizeof(kDelaysSeconds[0]));
+	const int index = std::min<int>(entry.attempt - 1, kDelayCount - 1);
+	const uint32_t delay = static_cast<uint32_t>(kDelaysSeconds[index]);
 	entry.next_attempt = std::chrono::steady_clock::now() + std::chrono::seconds(delay);
 	return delay;
 }
