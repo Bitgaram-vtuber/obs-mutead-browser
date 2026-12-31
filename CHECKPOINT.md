@@ -1,17 +1,16 @@
 # MuteAd Progress Checkpoint
 
-- Status: **DONE** (M1–M8 complete; M7 green in run `52977893720`; M8 review fixes
-  implemented in `b835a7b` + MSVC fix `638cba1`, green in run `52986783260`; artifact
-  downloaded and verified)
+- Status: **DONE** (M1–M9 complete; M8 green in run `52986783260`; M9 polishing commit
+  `e81b9e4`, green in run `52989362588`; artifact downloaded and verified)
 - Repository: `Bitgaram-vtuber/obs-mutead-browser` (private)
 - Last updated: 2026-12-31
-- Final code build run: https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52986783260 (commit `638cba1`)
-- Artifact: `MuteAd-windows-x64.zip` (GitHub artifact id `18339905149`, 2,985,931 bytes),
+- Final code build run: https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52989362588 (commit `e81b9e4`)
+- Artifact: `MuteAd-windows-x64.zip` (GitHub artifact id `18340106499`, 2,985,862 bytes),
   downloaded without Authorization on the Azure redirect and verified: contains
-  `MuteAd-windows-x64.zip` (3,539,968 bytes DLL; inner zip sha256
-  `69ba7041f202b504a165d33f0f9871c7ef4e73205ab5bcf5646cba2f0be5ed07`)
-  with `obs-studio/plugins/mutead/mutead.dll` (3,539,968 bytes; sha256
-  `79739e90ddc4366aa7c8e05d243f0de17b864253058934e3f8932c45b2701b48`, PE32+ x86-64 DLL),
+  `MuteAd-windows-x64.zip` (inner zip sha256
+  `52bbde7627fdb0687c166ab21049881a810fa29609d44749d24381a12ae036b0`)
+  with `obs-studio/plugins/mutead/mutead.dll` (3,540,992 bytes; sha256
+  `c80b138009698e43f3f3026f61aeb4f3fca58de3e96043724a54a8cd15237102`, PE32+ x86-64 DLL),
   identical `bin/64bit/mutead.dll`, `data/locale/en-US.ini` (line 15
   `MuteAdSource.IsolatedAudio=Use isolated audio (separate volume)`), `data/locale/ko-KR.ini`
   (line 15 `MuteAdSource.IsolatedAudio=독립 오디오 사용 (별도 볼륨 조절)`), `LICENSE`,
@@ -148,6 +147,29 @@ Implemented on top of `e7cc42f` (Track A+B + Korean IME baseline, CI run `529549
   Node 목으로 재연결 error 미감소/close 즉시 감소/중복 감소 방지 검증.
 - 11) `FilterService::ApplySettings()`: 엔진 재빌드 성공 후 `SaveEngineCache(cache_key)` 즉시 저장.
 
+## M9 — 폴리싱 4건 (2026-12-31)
+
+- 커밋 `e81b9e4` (구현), `cargo test --workspace --locked`: 25/25 통과, cbindgen 헤더 일치.
+- 1) `src/util.hpp` `Fnv1a64` 초기 상수를 표준 offset basis `14695981039346656037ull`로 수정
+  (이전 값은 한 자리 빠져 있었음). 목록/엔진 캐시 파일명이 새 해시로 바뀌므로 첫 실행에서
+  캐시가 한 번 재생성됨(손상/불일치 시 기존 fallback으로 안전).
+- 2) `WriteTextFile()`: `<path>.tmp`에 먼저 쓰고 `MoveFileExW(tmp, path,
+  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`로 원자적 교체, 쓰기/이동 실패 시
+  `.tmp` 삭제 및 기존 대상 파일 보존. 빈 경로 거부.
+- 3) `ReadTextFile()`: `ReadFile` 실패/0바이트 조기 종료 또는 `offset != expected_size`이면
+  `out.clear()` 후 `false` 반환 (파일 크기 조회 실패 시에도 clear).
+- 4) `src/filter-service.cpp`: `LocalAppDataMuteAd()`가 빈 문자열이면 `CachePath()`/
+  `EngineCachePath()`가 빈 경로를 반환하고, `LoadCacheIntoEngine`/`WriteCache`/
+  `RemoveOtherEngineCaches`/`TryRestoreEngineCache`/`SaveEngineCache`가 루트 경로에 접근하지
+  않고 조용히 건너뛰거나 경고 로그만 남김.
+- `ApplySettings()`의 `SaveEngineCache`: 워커 스레드로 이전함. `cache_save_pending_` 플래그를
+  세우고 `NotifyWorker(false)`로 깨우며, `RefreshNow()`가 시작 시 플래그를 exchange로 소비해
+  최신 `ffi_.CacheKey()`로 `SaveEngineCache()` 수행. 워커가 아직 시작되지 않은 경우에만
+  기존처럼 동기 저장하는 fallback 유지(동작 변화 없음).
+- CI/Artifact: run `52989362588` (commit `e81b9e4`) success — Rust 테스트 + Windows x64 빌드
+  모두 통과. 아티팩트 id `18340106499` (2,985,862 bytes, `mutead.dll` 3,540,992 bytes,
+  이전 3,539,968 → +1,024 bytes) 302 Location만 뽑아 Authorization 없이 다운로드·검증 완료.
+
 ## CI log
 
 - Run 1 (`52861325443`, commit `05b4eee`): failed with 0 jobs — job-level `env` used
@@ -200,6 +222,12 @@ Implemented on top of `e7cc42f` (Track A+B + Korean IME baseline, CI run `529549
 - Run 9 (`52985683034`, commit `b835a7b`): Rust tests success; plugin build failed with
   `wgc-capture.cpp(661)`: `std::atomic::fetch_max` is not available in MSVC C++20 STL (C2039).
   Replaced with a compare-exchange loop (`638cba1`).
+- Run 11 (`52989362588`, commit `e81b9e4`, https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52989362588):
+  - `Rust tests & FFI header check`: success (25/25 tests, cbindgen header in sync).
+  - `Build OBS plugin (Windows x64)`: success. Artifact `MuteAd-windows-x64.zip` (id
+    `18340106499`, 2,985,862 bytes) downloaded via 302 Location without Authorization and
+    verified (inner zip + identical DLL paths + locale files). Final docs commit is
+    `[skip ci]` so this verified code artifact remains the latest build.
 - Run 10 (`52986783260`, commit `638cba1`, https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52986783260):
   - `Rust tests & FFI header check`: success (25/25 tests, cbindgen header in sync).
   - `Build OBS plugin (Windows x64)`: success. Artifact `MuteAd-windows-x64.zip` (id
