@@ -120,7 +120,7 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 ; ---- English (also the fallback for every non-Korean Windows UI language) ----
 english.WelcomeLabel1=Welcome to MuteAd Setup
 english.WelcomeLabel2=MuteAd is a free, open-source ad-blocking browser source for OBS Studio.%n%n· Installs to: C:\ProgramData\obs-studio\plugins\mutead\  (the official path for OBS 33.x · 34.0+)%n· Windows x64 · takes only a few seconds%n%nIf OBS Studio is open, please close it first — then click Next to continue.
-english.LicenseLabel3=MuteAd is free, open-source software released under the Blue Oak Model License 1.0.0 (BlueOak-1.0.0). Please read the license below, then choose "I accept the agreement" to continue.
+english.LicenseLabel3=MuteAd is free, open-source software released under the Blue Oak Model License 1.0.0 (BlueOak-1.0.0). Please keep the credit and license intact, and if you'd like, use it to make the world a little better. Choose "I accept the agreement" below to continue.
 english.FinishedHeadingLabel=MuteAd is installed!
 english.FinishedLabel=All done — MuteAd v{#MyAppVersion} is ready.%n%nRestart OBS Studio, click [+] in the Sources list, and add "MuteAd Browser (Ad-Block)".
 english.ConfirmUninstall=Remove %1 from this PC?%n%nOnly the OBS plugin files in C:\ProgramData\obs-studio\plugins\mutead are removed.%n· Your OBS settings (%%APPDATA%%\obs-studio\plugin_config\mutead\) are kept.%n· Your filter cache (%%LocalAppData%%\MuteAd\) is kept too.
@@ -128,7 +128,7 @@ english.ConfirmUninstall=Remove %1 from this PC?%n%nOnly the OBS plugin files in
 ; ---- Korean (chosen automatically on Korean Windows) ----
 korean.WelcomeLabel1=MuteAd 설치에 오신 것을 환영합니다
 korean.WelcomeLabel2=광고를 조용히 재우는 OBS 브라우저 소스, MuteAd를 설치합니다.%n%n· 설치 위치: C:\ProgramData\obs-studio\plugins\mutead\  (OBS 33.x · 34.0+ 공식 경로)%n· Windows x64 · 몇 초면 끝나요%n%nOBS Studio가 켜져 있다면 먼저 종료해 주시고, 준비되면 [다음]을 눌러 주세요.
-korean.LicenseLabel3=MuteAd는 Blue Oak Model License 1.0.0(BlueOak-1.0.0)으로 배포하는 무료 오픈소스 소프트웨어입니다. 아래 라이선스를 읽어 보고, 동의하시면 [동의합니다]를 골라 계속해 주세요.
+korean.LicenseLabel3=MuteAd는 무료 오픈소스(BlueOak-1.0.0)입니다. 누구나 자유롭게 쓰고·고치고·나눌 수 있어요(보증 없음 · 출처·라이선스 유지, 실수로 빠뜨려도 30일 유예). 출처를 챙기고 세상을 조금 더 이롭게 쓰는 데 함께해 주시면 감사하겠습니다. 아래 공식 영문 원문을 확인하고 [동의합니다]를 눌러 주세요.
 korean.FinishedHeadingLabel=MuteAd 설치 완료!
 korean.FinishedLabel=설치가 끝났어요 — MuteAd v{#MyAppVersion} 준비 완료.%n%nOBS Studio를 다시 시작하고, 소스 목록의 [+]에서 [MuteAd 브라우저 (광고 차단)]을 추가해 주세요.
 korean.ConfirmUninstall=%1을(를) 제거할까요?%n%nOBS 플러그인 파일(C:\ProgramData\obs-studio\plugins\mutead)만 지웁니다.%n· OBS 설정(%%APPDATA%%\obs-studio\plugin_config\mutead\)은 그대로 남아요.%n· 필터 캐시(%%LocalAppData%%\MuteAd\)도 그대로 남아요.
