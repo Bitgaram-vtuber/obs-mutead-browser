@@ -139,7 +139,7 @@ Instead of pretending everything is magic, here are the real engineering trade-o
 ### ⚠️ Important: Legacy Plugin Folder Deprecation (`OBS 34.0`)
 
 Older guides tell you to drop plugins into **`C:\Program Files\obs-studio\obs-plugins\64bit\`**.
-Per OBS's official policy (*Legacy Plugin Developer Info*, 2026-09-21), **starting with `OBS 34.0`, legacy paths are no longer supported:**
+Per OBS's official policy ([*Legacy Plugin Developer Info*](https://obsproject.com/kb/legacy-plugin-developer-info), 2026-09-21), **starting with `OBS 34.0`, legacy paths are no longer supported:**
 
 | Type | Path | Status |
 | --- | --- | --- |
