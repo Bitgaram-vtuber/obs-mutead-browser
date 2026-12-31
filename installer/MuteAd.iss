@@ -138,6 +138,7 @@ korean.ConfirmUninstall=%1을(를) 제거할까요?%n%nOBS 플러그인 파일(C
 english.OBSRunning=OBS Studio is currently running.%n%nPlease close OBS Studio completely, then click Retry to continue.%nClick Cancel to exit Setup.
 english.OBSRunningUninstall=OBS Studio is currently running.%n%nPlease close OBS Studio completely, then click Retry to continue removing MuteAd.
 english.LaunchReadme=Open the MuteAd guide (GitHub README)
+english.ReadmeURL=https://github.com/Bitgaram-vtuber/obs-mutead-browser/blob/main/README.en.md
 english.ReadyInstallTo=Install location
 english.ReadyContents=Files to install
 english.ReadyItemMain=MuteAd Browser (Ad-Block) plugin v%1 (Windows x64)
@@ -153,6 +154,7 @@ english.ReadyNoteKeep=Your existing OBS settings and filter cache are kept as th
 korean.OBSRunning=OBS Studio가 실행 중입니다.%n%n플러그인을 안전하게 설치하려면 OBS Studio를 완전히 종료한 뒤 [다시 시도]를 눌러 주세요.%n[취소]를 누르면 설치를 종료합니다.
 korean.OBSRunningUninstall=OBS Studio가 실행 중입니다.%n%n플러그인을 깔끔하게 제거하려면 OBS Studio를 완전히 종료한 뒤 [다시 시도]를 눌러 주세요.
 korean.LaunchReadme=MuteAd 사용 안내 열기 (GitHub README)
+korean.ReadmeURL=https://github.com/Bitgaram-vtuber/obs-mutead-browser
 korean.ReadyInstallTo=설치 위치
 korean.ReadyContents=설치할 파일
 korean.ReadyItemMain=MuteAd 브라우저 (광고 차단) 플러그인 v%1 (Windows x64)
@@ -181,7 +183,10 @@ Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
 ; Optional checkbox on the finish page (unchecked by default).
-Filename: "{#MyAppURL}"; Description: "{cm:LaunchReadme}"; Flags: postinstall shellexec nowait unchecked
+; Filename picks the README matching the installer UI language:
+;   korean  -> repository root (Korean README.md)
+;   english -> README.en.md (also the fallback for every other UI language)
+Filename: "{cm:ReadmeURL}"; Description: "{cm:LaunchReadme}"; Flags: postinstall shellexec nowait unchecked
 
 [Code]
 // Returns True when OBS Studio (obs64.exe) is running.
