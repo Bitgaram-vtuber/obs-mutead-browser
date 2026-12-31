@@ -86,6 +86,7 @@ private:
 	bool wake_force_ = false;
 	bool stop_flag_ = false;
 	bool started_ = false;
+	std::atomic<bool> cache_save_pending_{false};
 	std::thread worker_;
 	std::vector<BuiltinFilterList> builtins_;
 

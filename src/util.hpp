@@ -124,25 +124,40 @@ inline bool ReadTextFile(const std::wstring &path, std::string &out, size_t max_
 	if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 ||
 	    static_cast<uint64_t>(size.QuadPart) > max_bytes) {
 		CloseHandle(file);
+		out.clear();
 		return false;
 	}
-	out.resize(static_cast<size_t>(size.QuadPart));
+	const size_t expected_size = static_cast<size_t>(size.QuadPart);
+	out.resize(expected_size);
 	size_t offset = 0;
+	bool read_ok = true;
 	while (offset < out.size()) {
 		DWORD chunk = 0;
 		DWORD want = static_cast<DWORD>(std::min<size_t>(out.size() - offset, 1u << 20));
-		if (!ReadFile(file, out.data() + offset, want, &chunk, nullptr) || chunk == 0)
+		if (!ReadFile(file, out.data() + offset, want, &chunk, nullptr) || chunk == 0) {
+			read_ok = false;
 			break;
+		}
 		offset += chunk;
 	}
-	out.resize(offset);
 	CloseHandle(file);
+	if (!read_ok || offset != expected_size) {
+		out.clear();
+		return false;
+	}
+	out.resize(offset);
 	return true;
 }
 
+// Writes atomically: data goes to "<path>.tmp" first and is then replaced with
+// MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH). On any failure the
+// temporary file is removed and the previous destination file is left untouched.
 inline bool WriteTextFile(const std::wstring &path, const std::string &data)
 {
-	HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+	if (path.empty())
+		return false;
+	const std::wstring temp_path = path + L".tmp";
+	HANDLE file = CreateFileW(temp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
 				  FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE)
 		return false;
@@ -158,12 +173,20 @@ inline bool WriteTextFile(const std::wstring &path, const std::string &data)
 		offset += written;
 	}
 	CloseHandle(file);
-	return ok;
+	if (!ok) {
+		DeleteFileW(temp_path.c_str());
+		return false;
+	}
+	if (!MoveFileExW(temp_path.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		DeleteFileW(temp_path.c_str());
+		return false;
+	}
+	return true;
 }
 
 inline uint64_t Fnv1a64(const std::string &text)
 {
-	uint64_t hash = 1469598103934665603ull;
+	uint64_t hash = 14695981039346656037ull;
 	for (unsigned char c : text) {
 		hash ^= c;
 		hash *= 1099511628211ull;

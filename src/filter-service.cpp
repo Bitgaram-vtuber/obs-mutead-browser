@@ -234,6 +234,8 @@ std::string FilterService::ConfigPath() const
 std::wstring FilterService::CachePath(const std::string &key) const
 {
 	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	if (dir.empty())
+		return {};
 	return dir + L"\\" + Utf8ToWide(Fnv1aHex(key)) + L".txt";
 }
 
@@ -379,8 +381,11 @@ bool FilterService::PushConfigToEngine(const GlobalFilterSettings &s)
 
 bool FilterService::LoadCacheIntoEngine(const std::string &key)
 {
+	const std::wstring path = CachePath(key);
+	if (path.empty())
+		return false;
 	std::string text;
-	if (!ReadTextFile(CachePath(key), text, kMaxListBytes) || text.empty())
+	if (!ReadTextFile(path, text, kMaxListBytes) || text.empty())
 		return false;
 	std::lock_guard<std::mutex> lock(engine_m_);
 	std::string message;
@@ -394,23 +399,32 @@ bool FilterService::LoadCacheIntoEngine(const std::string &key)
 void FilterService::WriteCache(const std::string &key, const std::string &text) const
 {
 	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	const std::wstring path = CachePath(key);
+	if (dir.empty() || path.empty()) {
+		Log(LOG_WARNING, "필터 캐시 경로를 확인할 수 없어 캐시를 쓰지 못했습니다: %s", key.c_str());
+		return;
+	}
 	if (!EnsureDirectory(dir)) {
 		Log(LOG_WARNING, "필터 캐시 디렉터리를 만들지 못했습니다");
 		return;
 	}
-	if (!WriteTextFile(CachePath(key), text))
+	if (!WriteTextFile(path, text))
 		Log(LOG_WARNING, "필터 캐시 파일을 쓰지 못했습니다: %s", key.c_str());
 }
 
 std::wstring FilterService::EngineCachePath(const std::string &key) const
 {
 	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	if (dir.empty() || key.empty())
+		return {};
 	return dir + L"\\engine-" + Utf8ToWide(key) + L".bin";
 }
 
 void FilterService::RemoveOtherEngineCaches(const std::wstring &keep_path) const
 {
 	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	if (dir.empty() || keep_path.empty())
+		return;
 	WIN32_FIND_DATAW data{};
 	HANDLE find = FindFirstFileW((dir + L"\\engine-*.bin").c_str(), &data);
 	if (find == INVALID_HANDLE_VALUE)
@@ -428,6 +442,8 @@ bool FilterService::TryRestoreEngineCache(const std::string &key)
 	if (key.empty())
 		return false;
 	const std::wstring path = EngineCachePath(key);
+	if (path.empty())
+		return false;
 	std::string bytes;
 	if (!ReadTextFile(path, bytes, kMaxEngineCacheBytes) || bytes.empty())
 		return false;
@@ -451,6 +467,11 @@ void FilterService::SaveEngineCache(const std::string &key) const
 	if (key.empty())
 		return;
 	std::wstring dir = LocalAppDataMuteAd(L"filter-cache");
+	const std::wstring path = EngineCachePath(key);
+	if (dir.empty() || path.empty()) {
+		Log(LOG_WARNING, "필터 캐시 경로를 확인할 수 없어 엔진 캐시를 저장하지 못했습니다");
+		return;
+	}
 	if (!EnsureDirectory(dir)) {
 		Log(LOG_WARNING, "필터 캐시 디렉터리를 만들지 못했습니다");
 		return;
@@ -464,7 +485,6 @@ void FilterService::SaveEngineCache(const std::string &key) const
 		}
 	}
 	const auto start = std::chrono::steady_clock::now();
-	const std::wstring path = EngineCachePath(key);
 	if (!WriteTextFile(path, bytes)) {
 		Log(LOG_WARNING, "필터 엔진 바이너리 캐시를 쓰지 못했습니다");
 		return;
@@ -577,14 +597,23 @@ void FilterService::ApplySettings(const GlobalFilterSettings &raw)
 		SaveSettingsLocked();
 	}
 	if (PushConfigToEngine(sanitized)) {
-		// Configure() already rebuilt the engine snapshot; persist its binary cache now so
-		// the next OBS start restores it without reparsing the .txt lists.
-		std::string cache_key;
+		// Configure() already rebuilt the engine snapshot; hand the binary cache export/write
+		// to the filter worker thread so the OBS UI thread does not perform file I/O.
+		bool worker_running = false;
 		{
-			std::lock_guard<std::mutex> lock(engine_m_);
-			cache_key = ffi_.CacheKey();
+			std::lock_guard<std::mutex> lock(settings_m_);
+			worker_running = started_;
 		}
-		SaveEngineCache(cache_key);
+		if (worker_running) {
+			cache_save_pending_.store(true, std::memory_order_release);
+		} else {
+			std::string cache_key;
+			{
+				std::lock_guard<std::mutex> lock(engine_m_);
+				cache_key = ffi_.CacheKey();
+			}
+			SaveEngineCache(cache_key);
+		}
 	}
 	NotifyWorker(false);
 }
@@ -670,6 +699,15 @@ void FilterService::WorkerLoop()
 
 void FilterService::RefreshNow(bool force)
 {
+	// Persist a binary cache requested by ApplySettings() on this worker thread.
+	if (cache_save_pending_.exchange(false, std::memory_order_acq_rel)) {
+		std::string pending_key;
+		{
+			std::lock_guard<std::mutex> lock(engine_m_);
+			pending_key = ffi_.CacheKey();
+		}
+		SaveEngineCache(pending_key);
+	}
 	const GlobalFilterSettings settings = Settings();
 	if (builtins_.empty()) {
 		builtins_ = LoadBuiltinLists();
