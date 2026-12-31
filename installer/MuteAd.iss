@@ -1,0 +1,260 @@
+﻿; SPDX-License-Identifier: BlueOak-1.0.0
+; ---------------------------------------------------------------------------
+;  MuteAd — Inno Setup installer script (Windows x64)
+;  Repository: https://github.com/Bitgaram-vtuber/obs-mutead-browser
+;
+;  Requires Inno Setup 7.1.1 (64-bit) or a newer 7.x:
+;    https://jrsoftware.org/inno-setup/downloads
+;
+;  Build from the repository root, after the CI step
+;  "Stage MuteAd-windows-x64 package folder" has produced
+;  package\obs-studio\plugins\mutead\ :
+;
+;    ISCC.exe /DMyAppVersion=0.1.1 ^
+;             /DSourceDir=<repo>\package\obs-studio\plugins\mutead ^
+;             /DOutputDir=<repo>\dist ^
+;             installer\MuteAd.iss
+;
+;  This file is UTF-8 with BOM. The Korean UI text relies on Inno Setup's
+;  bundled official translation (compiler:Languages\Korean.isl, official
+;  since Inno Setup 6.5.0).
+; ---------------------------------------------------------------------------
+
+; App version. The CI workflow passes /DMyAppVersion=<version>; the default
+; here matches the latest published release.
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.1"
+#endif
+
+; Folder holding the staged plugin files (mutead.dll, bin\64bit\mutead.dll,
+; data\locale\*.ini, LICENSE, THIRD_PARTY_NOTICES.md, README.md).
+; The default is relative to this script: <repo>\package\obs-studio\plugins\mutead
+#ifndef SourceDir
+  #define SourceDir "..\package\obs-studio\plugins\mutead"
+#endif
+
+; Where MuteAd-windows-x64-setup.exe is written (relative to this script by default).
+#ifndef OutputDir
+  #define OutputDir "..\dist"
+#endif
+
+#define MyAppName "MuteAd Browser (Ad-Block)"
+#define MyAppPublisher "Bitgaram"
+#define MyAppURL "https://github.com/Bitgaram-vtuber/obs-mutead-browser"
+
+[Setup]
+; Unique installer identity. Keep this GUID unchanged between releases so that
+; a newer setup upgrades the previous installation instead of adding a second one.
+AppId={{7E2B4C1A-5D3F-4A69-9C8B-1F0D6E9A2B47}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}/issues
+AppUpdatesURL={#MyAppURL}/releases/latest
+AppCopyright=Copyright (c) 2026 Bitgaram
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription=MuteAd OBS Studio plugin installer (Windows x64)
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
+VersionInfoCopyright=Copyright (c) 2026 Bitgaram
+
+; --- Target platform -------------------------------------------------------
+; SetupArchitecture=x64 builds a native 64-bit installer (Inno Setup 7), which
+; also defaults ArchitecturesAllowed and ArchitecturesInstallIn64BitMode to
+; x64compatible (x64 Windows, plus Arm64 Windows 11 through emulation).
+SetupArchitecture=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.19045
+
+; --- Where MuteAd lives ----------------------------------------------------
+; OBS Studio 33.x and 34.0+ load plugins from
+;   %ProgramData%\obs-studio\plugins\mutead\
+; The path is fixed by OBS, so the destination folder page is skipped.
+PrivilegesRequired=admin
+DefaultDirName={commonappdata}\obs-studio\plugins\mutead
+DisableDirPage=yes
+UsePreviousAppDir=no
+DisableProgramGroupPage=yes
+AllowNoIcons=yes
+
+; --- Wizard pages and looks ------------------------------------------------
+DisableWelcomePage=no
+DisableReadyPage=no
+DisableFinishedPage=no
+LicenseFile=..\LICENSE
+WizardStyle=modern dynamic
+WizardSizePercent=120
+; English is listed first, so any Windows UI language other than Korean falls
+; back to English; Korean Windows gets Korean automatically (no dialog).
+ShowLanguageDialog=no
+LanguageDetectionMethod=uilanguage
+
+; --- Output and compression ------------------------------------------------
+OutputDir={#OutputDir}
+OutputBaseFilename=MuteAd-windows-x64-setup
+Compression=lzma2/ultra64
+SolidCompression=yes
+SetupLogging=yes
+
+; OBS is checked by our own friendly Retry/Cancel prompt (see [Code]) instead
+; of the Windows Restart Manager.
+CloseApplications=no
+RestartIfNeededByRun=no
+
+; --- Apps and Features entry -----------------------------------------------
+UninstallDisplayName={#MyAppName} {#MyAppVersion}
+; UninstallDisplayIcon is intentionally omitted: MuteAd ships no .ico file and
+; mutead.dll carries no icon resource.
+
+[Languages]
+; english FIRST: Default.isl also acts as the fallback for every other language.
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
+
+[Messages]
+; ---- English (also the fallback for every non-Korean Windows UI language) ----
+english.WelcomeLabel1=Welcome to MuteAd Setup
+english.WelcomeLabel2=MuteAd is a free, open-source ad-blocking browser source for OBS Studio.%n%n· Installs to: C:\ProgramData\obs-studio\plugins\mutead\  (the official path for OBS 33.x · 34.0+)%n· Windows x64 · takes only a few seconds%n%nIf OBS Studio is open, please close it first — then click Next to continue.
+english.LicenseLabel3=MuteAd is free, open-source software released under the Blue Oak Model License 1.0.0 (BlueOak-1.0.0). Please read the license below, then choose "I accept the agreement" to continue.
+english.FinishedHeadingLabel=MuteAd is installed!
+english.FinishedLabel=All done — MuteAd v{#MyAppVersion} is ready.%n%nRestart OBS Studio, click [+] in the Sources list, and add "MuteAd Browser (Ad-Block)".
+english.ConfirmUninstall=Remove %1 from this PC?%n%nOnly the OBS plugin files in C:\ProgramData\obs-studio\plugins\mutead are removed.%n· Your OBS settings (%%APPDATA%%\obs-studio\plugin_config\mutead\) are kept.%n· Your filter cache (%%LocalAppData%%\MuteAd\) is kept too.
+
+; ---- Korean (chosen automatically on Korean Windows) ----
+korean.WelcomeLabel1=MuteAd 설치에 오신 것을 환영합니다
+korean.WelcomeLabel2=광고를 조용히 재우는 OBS 브라우저 소스, MuteAd를 설치합니다.%n%n· 설치 위치: C:\ProgramData\obs-studio\plugins\mutead\  (OBS 33.x · 34.0+ 공식 경로)%n· Windows x64 · 몇 초면 끝나요%n%nOBS Studio가 켜져 있다면 먼저 종료해 주시고, 준비되면 [다음]을 눌러 주세요.
+korean.LicenseLabel3=MuteAd는 Blue Oak Model License 1.0.0(BlueOak-1.0.0)으로 배포하는 무료 오픈소스 소프트웨어입니다. 아래 라이선스를 읽어 보고, 동의하시면 [동의합니다]를 골라 계속해 주세요.
+korean.FinishedHeadingLabel=MuteAd 설치 완료!
+korean.FinishedLabel=설치가 끝났어요 — MuteAd v{#MyAppVersion} 준비 완료.%n%nOBS Studio를 다시 시작하고, 소스 목록의 [+]에서 [MuteAd 브라우저 (광고 차단)]을 추가해 주세요.
+korean.ConfirmUninstall=%1을(를) 제거할까요?%n%nOBS 플러그인 파일(C:\ProgramData\obs-studio\plugins\mutead)만 지웁니다.%n· OBS 설정(%%APPDATA%%\obs-studio\plugin_config\mutead\)은 그대로 남아요.%n· 필터 캐시(%%LocalAppData%%\MuteAd\)도 그대로 남아요.
+
+[CustomMessages]
+; ---- English ----
+english.OBSRunning=OBS Studio is currently running.%n%nPlease close OBS Studio completely, then click Retry to continue.%nClick Cancel to exit Setup.
+english.OBSRunningUninstall=OBS Studio is currently running.%n%nPlease close OBS Studio completely, then click Retry to continue removing MuteAd.
+english.LaunchReadme=Open the MuteAd guide (GitHub README)
+english.ReadyInstallTo=Install location
+english.ReadyContents=Files to install
+english.ReadyItemMain=MuteAd Browser (Ad-Block) plugin v%1 (Windows x64)
+english.ReadyItemCompat=Compatible with OBS Studio 33.x and 34.0+
+english.ReadyItemLocale=Korean & English UI locale files (ko-KR, en-US)
+english.ReadyItemDocs=LICENSE (BlueOak-1.0.0), THIRD_PARTY_NOTICES.md, README.md
+english.ReadyNotes=Good to know
+english.ReadyNoteOBS=Please close OBS Studio before installing.
+english.ReadyNoteAfter=After installing, restart OBS and add [+] → "MuteAd Browser (Ad-Block)".
+english.ReadyNoteKeep=Your existing OBS settings and filter cache are kept as they are.
+
+; ---- Korean ----
+korean.OBSRunning=OBS Studio가 실행 중입니다.%n%n플러그인을 안전하게 설치하려면 OBS Studio를 완전히 종료한 뒤 [다시 시도]를 눌러 주세요.%n[취소]를 누르면 설치를 종료합니다.
+korean.OBSRunningUninstall=OBS Studio가 실행 중입니다.%n%n플러그인을 깔끔하게 제거하려면 OBS Studio를 완전히 종료한 뒤 [다시 시도]를 눌러 주세요.
+korean.LaunchReadme=MuteAd 사용 안내 열기 (GitHub README)
+korean.ReadyInstallTo=설치 위치
+korean.ReadyContents=설치할 파일
+korean.ReadyItemMain=MuteAd 브라우저 (광고 차단) 플러그인 v%1 (Windows x64)
+korean.ReadyItemCompat=OBS Studio 33.x · 34.0+ 호환
+korean.ReadyItemLocale=한국어·영어 UI 언어 파일 (ko-KR, en-US)
+korean.ReadyItemDocs=LICENSE (BlueOak-1.0.0), THIRD_PARTY_NOTICES.md, README.md
+korean.ReadyNotes=참고
+korean.ReadyNoteOBS=설치 전에 OBS Studio를 꼭 종료해 주세요.
+korean.ReadyNoteAfter=설치 후 OBS를 다시 시작하면 [+] → [MuteAd 브라우저 (광고 차단)]이 나타나요.
+korean.ReadyNoteKeep=기존 OBS 설정과 필터 캐시는 그대로 유지됩니다.
+
+[Files]
+; Layout matches the MuteAd-windows-x64.zip package and the official
+; %ProgramData%\obs-studio\plugins\mutead\ layout documented in README.md:
+;   mutead.dll              <- module loaded by the OBS 33 loader
+;   bin\64bit\mutead.dll    <- same file, classic folder layout
+;   data\locale\*.ini       <- OBS locale strings (ko-KR, en-US)
+;   LICENSE, THIRD_PARTY_NOTICES.md, README.md
+Source: "{#SourceDir}\mutead.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\bin\64bit\mutead.dll"; DestDir: "{app}\bin\64bit"; Flags: ignoreversion
+Source: "{#SourceDir}\data\locale\en-US.ini"; DestDir: "{app}\data\locale"; Flags: ignoreversion
+Source: "{#SourceDir}\data\locale\ko-KR.ini"; DestDir: "{app}\data\locale"; Flags: ignoreversion
+Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[Run]
+; Optional checkbox on the finish page (unchecked by default).
+Filename: "{#MyAppURL}"; Description: "{cm:LaunchReadme}"; Flags: postinstall shellexec nowait unchecked
+
+[Code]
+// Returns True when OBS Studio (obs64.exe) is running.
+function IsOBSRunning: Boolean;
+var
+  ResultCode: Integer;
+  OutputFile: String;
+  Lines: TArrayOfString;
+  I: Integer;
+  Ran: Boolean;
+begin
+  Result := False;
+  OutputFile := ExpandConstant('{tmp}\mutead-obs-check.txt');
+  DeleteFile(OutputFile);
+  Ran := Exec(ExpandConstant('{cmd}'), '/C tasklist /FI "IMAGENAME eq obs64.exe" /NH > "' + OutputFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if Ran and LoadStringsFromFile(OutputFile, Lines) then
+  begin
+    I := 0;
+    while (I < GetArrayLength(Lines)) and (not Result) do
+    begin
+      if Pos('obs64.exe', Lowercase(Lines[I])) > 0 then
+        Result := True;
+      I := I + 1;
+    end;
+  end;
+  DeleteFile(OutputFile);
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  while IsOBSRunning do
+  begin
+    if SuppressibleMsgBox(CustomMessage('OBSRunning'), mbConfirmation, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if IsOBSRunning then
+    Result := CustomMessage('OBSRunning');
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := True;
+  while IsOBSRunning do
+  begin
+    if SuppressibleMsgBox(CustomMessage('OBSRunningUninstall'), mbConfirmation, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+begin
+  Result :=
+    CustomMessage('ReadyInstallTo') + NewLine +
+    Space + ExpandConstant('{app}') + NewLine + NewLine +
+    CustomMessage('ReadyContents') + NewLine +
+    Space + FmtMessage(CustomMessage('ReadyItemMain'), ['{#MyAppVersion}']) + NewLine +
+    Space + CustomMessage('ReadyItemCompat') + NewLine +
+    Space + CustomMessage('ReadyItemLocale') + NewLine +
+    Space + CustomMessage('ReadyItemDocs') + NewLine + NewLine +
+    CustomMessage('ReadyNotes') + NewLine +
+    Space + CustomMessage('ReadyNoteOBS') + NewLine +
+    Space + CustomMessage('ReadyNoteAfter') + NewLine +
+    Space + CustomMessage('ReadyNoteKeep');
+end;

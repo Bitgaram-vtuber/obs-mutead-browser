@@ -23,7 +23,7 @@
 
 [한국어](README.md) | **English**
 
-**⬇️ [Download latest (`MuteAd-windows-x64.zip`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** · [Release notes](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)
+**⬇️ [Download latest (`MuteAd-windows-x64.zip`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** · [Easy installer (.exe) & release notes](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)
 
 > [!NOTE]
 > ### 🌍 Welcome — built with streamers everywhere in mind!
@@ -148,13 +148,24 @@ Per OBS's official policy ([*Legacy Plugin Developer Info*](https://obsproject.c
 | **Legacy (being discontinued)** | `C:\Program Files\obs-studio\obs-plugins\64bit\`<br>`C:\Program Files\obs-studio\data\obs-plugins\<name>\` | ❌ **No longer loaded in `OBS 34.0`+** |
 | **New official path ✅** | **`C:\ProgramData\obs-studio\plugins\mutead\`** | ✅ **Supported in OBS 33.x and ready for OBS 34+** |
 
-### Step 1 — Download & unzip
+### Step 1 — Pick one installation method (just ONE of the two!)
+
+#### ✅ Option 1 · Easy installer (recommended — just double-click!)
+
+1. Open the **[Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)** and download **`MuteAd-windows-x64-setup.exe`** from the latest release's **Assets**. *(The installer ships with upcoming releases; if it is not listed yet, use Option 2 below.)*
+2. **Double-click** the downloaded `.exe` and follow the wizard — it installs straight to OBS's official plugin path, **`C:\ProgramData\obs-studio\plugins\mutead\`** *(OBS 33.x · 34.0+ ready)*.
+3. **Heads-up:** the installer is not code-signed yet, so Windows **SmartScreen** may show a blue *"Windows protected your PC"* prompt. It is the official MuteAd release — click **More info → Run anyway**.
+4. When the wizard finishes, restart OBS and follow **Step 3** below. 🎉
+   - If OBS Studio is running, the wizard kindly asks you to close it and offers **Retry / Cancel**.
+   - To remove it later, open **Settings → Apps → Installed apps** and uninstall **`MuteAd Browser (Ad-Block)`**. Your OBS settings (`%APPDATA%\obs-studio\plugin_config\mutead\`) and filter cache (`%LocalAppData%\MuteAd\`) stay safe.
+
+#### 📦 Option 2 · Manual install (`MuteAd-windows-x64.zip`)
 1. **[⬇️ Download the latest `MuteAd-windows-x64.zip`](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** *(want release notes or an older version? Check the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)!)*
 2. Inside, you'll find **`obs-studio` → `plugins` → `mutead`**. That whole **`mutead`** folder is what you copy!
 
-### Step 2 — Put it in the right place (pick ONE)
+### Step 2 — Put it in the right place (Option 2 — pick ONE)
 
-#### ① Installed OBS *(Recommended!)*
+#### ① Installed OBS *(recommended for Option 2)*
 1. **Close OBS completely.**
 2. Press **`Win` + `R`**, paste the path below, and press **Enter** *(this opens `ProgramData` even though it's normally hidden!)*:
    ```text
@@ -279,6 +290,7 @@ Every push triggers `.github/workflows/build-windows.yml` to test, build, and up
 | **[`arc-swap`](https://github.com/vorner/arc-swap)** | 1.7 | MIT OR Apache-2.0 | Lock-free atomic snapshot swap for the global filter engine |
 | **[`serde` / `serde_json`](https://github.com/serde-rs/json)** | 1.x | MIT OR Apache-2.0 | JSON config and FFI struct serialization |
 | **[`cbindgen`](https://github.com/mozilla/cbindgen)** *(build tool only)* | 0.29.4 | MPL-2.0 | Generates `crates/mutead-filter-ffi/include/mutead_filter.h` |
+| **[Inno Setup](https://jrsoftware.org/isinfo.php)** *(build tool only)* | 7.1.1 | Inno Setup License | Builds the optional `MuteAd-windows-x64-setup.exe` easy installer |
 | Transitive Rust crates | locked in `Cargo.lock` | Respective licenses | Linked statically into `mutead_filter_ffi.lib` |
 
 ### Runtime Filter List Sources *(never bundled)*
@@ -304,6 +316,7 @@ MuteAd does **not** bundle or redistribute filter lists. They are downloaded at 
 - **EasyList & EasyPrivacy authors & contributors** — thank you for years of making the web cleaner and safer.
 - **uBlock Origin (`uAssets`) maintainers & contributors** — thank you for protecting users from malicious and shady domains.
 - **`arc-swap`, `serde`, `serde_json`, `cbindgen`, and the Rust ecosystem** — thank you for rock-solid building blocks.
+- **Jordan Russell & Martijn Laan (Inno Setup)** — thank you for a free, polished installer builder that lets MuteAd install with just a few clicks.
 - **Microsoft Edge WebView2, DirectComposition, WGC & WASAPI teams** — thank you for platform APIs that made a lightweight design possible without bundling Chromium.
 - **GitHub & GitHub Actions** — thank you for running Windows x64 builds and tests on every push.
 - **Every streamer and user who tries MuteAd** — thank you for every bug report, idea, kind word, or star!

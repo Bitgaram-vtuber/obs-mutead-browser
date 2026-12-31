@@ -17,6 +17,7 @@ OBS Studio plugin API (`libobs`) and interacts with third-party components liste
 | `serde`, `serde_json` | 1.x | MIT OR Apache-2.0 | JSON configuration and FFI structs. |
 | Transitive Rust crates | locked in `Cargo.lock` | respective licenses | Compiled into `mutead_filter_ffi.lib`; see `Cargo.lock` for the exact set. |
 | cbindgen (build tool only) | 0.29.4 | MPL-2.0 | Generates `crates/mutead-filter-ffi/include/mutead_filter.h`. |
+| Inno Setup (build tool only) | 7.1.1 (64-bit) | Inno Setup License | Compiles `installer/MuteAd.iss` into the optional `MuteAd-windows-x64-setup.exe` installer in CI. Used only at build time; no Inno Setup code is linked into `mutead.dll`. |
 
 ## Filter list sources (runtime downloads only)
 
@@ -45,6 +46,22 @@ are downloaded from the URL the user supplies.
 set (well-known ad hostnames and obvious ad paths) used only when no downloaded list has
 been cached yet. It is original to this project and is not derived from any third-party
 list.
+
+## Inno Setup (installer build tool only)
+
+The optional `MuteAd-windows-x64-setup.exe` installer is compiled from `installer/MuteAd.iss`
+with **Inno Setup 7** (64-bit), a separate free tool by Jordan Russell and Martijn Laan. It is
+not linked into `mutead.dll` and is not needed at runtime; the plugin itself stays
+`BlueOak-1.0.0`.
+
+Inno Setup is Copyright (C) 1997-2026 Jordan Russell. Portions Copyright (C) 2000-2026
+Martijn Laan. It is provided "as-is" without warranty, and permission is granted to anyone
+to use it for any purpose, including commercial applications, and to alter and redistribute
+it, provided that copyright notices are retained, its origin is not misrepresented, and
+modified versions are plainly marked as such. An acknowledgment in the product documentation
+is appreciated but not required. Full license text:
+<https://jrsoftware.org/files/is/license.txt>. MuteAd thanks Jordan Russell, Martijn Laan
+and the Inno Setup contributors for this freely available installer builder.
 
 ## Trademarks
 

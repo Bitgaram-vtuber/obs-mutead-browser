@@ -25,7 +25,7 @@
 
 **한국어** | [English](README.en.md)
 
-**⬇️ [최신 버전 바로 다운로드 (`MuteAd-windows-x64.zip`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** · [릴리스 노트 보기](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)
+**⬇️ [최신 버전 바로 다운로드 (`MuteAd-windows-x64.zip`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** · [간편 설치 프로그램(.exe) · 릴리스 노트 보기](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)
 
 > [!NOTE]
 > ### 🌍 Hi there! Looking for English?
@@ -161,14 +161,26 @@ OBS에서 **`MuteAd 브라우저 (광고 차단)`** 소스를 추가하고 **속
 
 ---
 
-### 1️⃣ 파일 내려받기 & 압축 풀기
+### 1️⃣ 설치 방법 고르기 — 아래 둘 중 **하나만** 하면 돼요!
+
+#### ✅ 방법 A · 간편 설치 프로그램 (권장 — 더블클릭만 하면 끝!)
+
+1. **[Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)** 에서 최신 릴리스 **Assets**에 있는 **`MuteAd-windows-x64-setup.exe`** 를 내려받습니다. *(설치 프로그램은 다음 릴리스부터 Releases에 함께 올라가요. 아직 안 보이면 아래 방법 B로 설치해 주세요!)*
+2. 내려받은 `.exe`를 **더블클릭**하고 안내를 따라가면, OBS 공식 플러그인 경로인 **`C:\ProgramData\obs-studio\plugins\mutead\`** 에 알아서 설치됩니다. *(OBS 33.x · 34.0+ 호환)*
+3. **잠깐!** 아직 코드 서명 전인 설치 프로그램이라, Windows **SmartScreen**이 *"Windows의 PC 보호"* 파란 창을 띄울 수 있어요. MuteAd 공식 릴리스이니 **`추가 정보` → `실행`** 을 누르면 됩니다.
+4. 설치가 끝나면 OBS를 다시 켜고, 아래 **3️⃣ OBS에서 불러오기**만 따라 하면 끝! 🎉
+   - 설치 전에 OBS Studio가 켜져 있으면, 마법사가 **`다시 시도` / `취소`** 로 부드럽게 안내해요.
+   - 나중에 지울 때는 Windows **설정 → 앱 → 설치된 앱**에서 **`MuteAd Browser (Ad-Block)`** 을 제거하면 되고, OBS 설정(`%APPDATA%\obs-studio\plugin_config\mutead\`)과 필터 캐시(`%LocalAppData%\MuteAd\`)는 그대로 남아요.
+
+#### 📦 방법 B · 수동 설치 (`MuteAd-windows-x64.zip` — 압축 풀어 직접 넣기)
+
 1. **[⬇️ 최신 `MuteAd-windows-x64.zip` 바로 내려받기](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** *(릴리스 노트나 이전 버전은 [Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)에서 볼 수 있어요!)*
 2. 압축을 풀면 **`obs-studio` → `plugins` → `mutead`** 폴더가 나옵니다.
    - 우리가 복사할 폴더는 바로 이 **`mutead` 폴더 통째로**입니다!
 
-### 2️⃣ 내 OBS 종류에 맞게 폴더 넣기 (아래 중 딱 1개만!)
+### 2️⃣ 내 OBS 종류에 맞게 폴더 넣기 (방법 B를 골랐을 때 — 아래 중 딱 1개만!)
 
-#### ① 일반 설치형 OBS *(가장 추천!)*
+#### ① 일반 설치형 OBS *(방법 B에서 가장 추천!)*
 > `ProgramData`는 평소 파일 탐색기에서 **숨김 폴더**라 안 보입니다. 아래 단축키를 쓰면 1초 만에 열려요!
 
 1. **실행 중이던 OBS를 완전히 끕니다.**
@@ -315,6 +327,7 @@ GitHub Actions(`.github/workflows/build-windows.yml`)가 push마다 테스트·�
 | **[`arc-swap`](https://github.com/vorner/arc-swap)** | 1.7 | MIT OR Apache-2.0 | 전역 필터 엔진 스냅샷을 락 없이 원자적으로 교체하는 데 활용했습니다. 감사합니다! |
 | **[`serde` / `serde_json`](https://github.com/serde-rs/json)** | 1.x | MIT OR Apache-2.0 | JSON 설정 및 FFI 구조체 직렬화. Rust 생태계의 보물, 감사합니다! |
 | **[`cbindgen`](https://github.com/mozilla/cbindgen)** *(빌드 도구 전용)* | 0.29.4 | MPL-2.0 | `crates/mutead-filter-ffi/include/mutead_filter.h` 자동 생성. 덕분에 FFI 실수를 크게 줄였습니다! |
+| **[Inno Setup](https://jrsoftware.org/isinfo.php)** *(빌드 도구 전용)* | 7.1.1 | Inno Setup License | 간편 설치 프로그램(`MuteAd-windows-x64-setup.exe`) 제작에만 사용했습니다. 무료로 좋은 설치 도구를 만들어 주셔서 진심으로 감사합니다! |
 | 기타 전이적 Rust 크레이트 | `Cargo.lock` 고정 | 각 크레이트 라이선스 | `mutead_filter_ffi.lib` 정적 링크 (전체 목록은 `Cargo.lock` 참고). |
 
 ### 런타임에 내려받는 필터 목록 (배포본 미포함 · 출처 & 감사)
@@ -341,6 +354,7 @@ MuteAd는 아래 필터 목록을 **저장소나 배포 압축파일에 포함·
 - **EasyList · EasyPrivacy 저자 및 기여자분들** — 오랜 시간 전 세계 웹을 더 깨끗하고 안전하게 만들어 주셔서 감사합니다!
 - **uBlock Origin (`uAssets`) 관리자·기여자분들** — 악성·수상한 사이트로부터 사용자를 지키는 소중한 목록을 공개해 주셔서 감사합니다!
 - **`arc-swap` · `serde` · `serde_json` · `cbindgen` 및 Rust 오픈소스 생태계** — 작은 부분 하나까지 믿고 쓸 수 있게 만들어 주신 모든 개발자분들께 감사합니다!
+- **Inno Setup을 만들어 주신 Jordan Russell · Martijn Laan 님** — 덕분에 MuteAd도 더블클릭 몇 번이면 설치되는 간편 설치 프로그램을 갖게 되었습니다. 감사합니다!
 - **Microsoft Edge WebView2 · DirectComposition · WGC · WASAPI 팀** — Windows에 이미 갖춰진 탄탄한 기반 기술 덕분에 Chromium을 따로 번들하지 않고도 가볍게 구현할 수 있었습니다. 감사합니다!
 - **GitHub & GitHub Actions** — 매번 push할 때마다 Windows x64 빌드와 테스트를 클라우드에서 대신 돌려준 덕분에 끝까지 완성할 수 있었습니다. 감사합니다!
 - **그리고 MuteAd를 찾아와 주신 모든 스트리머·사용자분들** — 직접 써 보시고 버그 제보, 개선 아이디어, 따뜻한 말 한마디, 별 하나라도 남겨 주시는 모든 분들께 진심으로 감사드립니다!
