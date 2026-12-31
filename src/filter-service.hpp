@@ -6,7 +6,9 @@
 #include "filter-ffi.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -64,6 +66,11 @@ private:
 	bool LoadCacheIntoEngine(const std::string &key);
 	void WriteCache(const std::string &key, const std::string &text) const;
 
+	struct RetryEntry {
+		std::chrono::steady_clock::time_point next_attempt{};
+		int attempt = 0;
+	};
+
 	FilterFfi ffi_;
 	mutable std::mutex settings_m_;
 	GlobalFilterSettings settings_;
@@ -76,6 +83,14 @@ private:
 	bool started_ = false;
 	std::thread worker_;
 	std::vector<BuiltinFilterList> builtins_;
+
+	// Transient download failures (HTTP 429 / 5xx / network / empty response) retry with
+	// 15s -> 30s -> 60s -> 120s exponential backoff instead of waiting for the 6h refresh.
+	mutable std::mutex retry_m_;
+	std::map<std::string, RetryEntry> retry_;
+	void ClearRetry(const std::string &key);
+	UINT ScheduleRetry(const std::string &key);
+	std::chrono::steady_clock::time_point NextRetryDeadline() const;
 };
 
 } // namespace mutead

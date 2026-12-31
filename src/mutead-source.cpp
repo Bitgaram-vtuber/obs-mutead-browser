@@ -50,6 +50,7 @@ constexpr const char *kKeyCustomUrls = "filter_custom_urls";
 constexpr const char *kKeyCustomRules = "filter_custom_rules";
 constexpr const char *kKeyWhitelist = "filter_whitelist";
 constexpr const char *kKeyReload = "mutead_reload";
+constexpr const char *kKeyInteractOpen = "mutead_interact_open";
 constexpr const char *kKeyUpdateFilters = "mutead_update_filters";
 constexpr const char *kKeyStatsInfo = "mutead_stats_info";
 constexpr const char *kKeyLastUpdateInfo = "mutead_filter_last_update";
@@ -480,23 +481,82 @@ void SourceVideoTick(void *ptr, float seconds)
 	}
 }
 
+void SourceMouseClick(void *ptr, const obs_mouse_event *event, int32_t type, bool mouse_up, uint32_t click_count)
+{
+	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
+	if (!data || !data->session_id || !event)
+		return;
+	WebViewRuntime::Instance().SendMouseClick(data->session_id, event->x, event->y, event->modifiers, type,
+						  mouse_up, click_count);
+}
+
+void SourceMouseMove(void *ptr, const obs_mouse_event *event, bool mouse_leave)
+{
+	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
+	if (!data || !data->session_id || !event)
+		return;
+	WebViewRuntime::Instance().SendMouseMove(data->session_id, event->x, event->y, event->modifiers,
+						 mouse_leave);
+}
+
+void SourceMouseWheel(void *ptr, const obs_mouse_event *event, int32_t x_delta, int32_t y_delta)
+{
+	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
+	if (!data || !data->session_id || !event)
+		return;
+	WebViewRuntime::Instance().SendMouseWheel(data->session_id, event->x, event->y, event->modifiers, x_delta,
+						  y_delta);
+}
+
+void SourceKeyClick(void *ptr, const obs_key_event *event, bool key_up)
+{
+	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
+	if (!data || !data->session_id || !event)
+		return;
+	KeyInput key;
+	key.modifiers = event->modifiers;
+	key.text = event->text ? event->text : "";
+	key.native_modifiers = event->native_modifiers;
+	key.native_scancode = event->native_scancode;
+	key.native_vkey = event->native_vkey;
+	WebViewRuntime::Instance().SendKey(data->session_id, key, key_up);
+}
+
+void SourceFocus(void *ptr, bool focus)
+{
+	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
+	if (!data || !data->session_id)
+		return;
+	WebViewRuntime::Instance().SendFocus(data->session_id, focus);
+}
+
 void SourceVideoRender(void *ptr, gs_effect_t *effect)
 {
 	(void)effect;
 	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
 	if (!data || !data->texture)
 		return;
+	uint32_t draw_width = 0;
+	uint32_t draw_height = 0;
+	{
+		std::lock_guard<std::mutex> lock(data->settings_m);
+		draw_width = data->width;
+		draw_height = data->height;
+	}
 	gs_effect_t *default_effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	if (!default_effect)
+		return;
 	gs_eparam_t *image = gs_effect_get_param_by_name(default_effect, "image");
-	if (!default_effect || !image)
+	if (!image)
 		return;
 	gs_effect_set_texture(image, data->texture);
 	// WGC/DirectComposition output is premultiplied alpha; blend accordingly so transparent
-	// backgrounds composite correctly in OBS.
+	// backgrounds composite correctly in OBS. Draw at the configured source size so a resized
+	// native interact popup (captured at its own client size) still fills the OBS source.
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	while (gs_effect_loop(default_effect, "Draw"))
-		gs_draw_sprite(data->texture, 0, 0, 0);
+		gs_draw_sprite(data->texture, 0, draw_width, draw_height);
 	gs_blend_state_pop();
 }
 
@@ -507,6 +567,16 @@ bool OnReloadClicked(obs_properties_t *props, obs_property_t *property, void *pt
 	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
 	if (data && data->session_id)
 		WebViewRuntime::Instance().Reload(data->session_id);
+	return false;
+}
+
+bool OnInteractOpenClicked(obs_properties_t *props, obs_property_t *property, void *ptr)
+{
+	(void)props;
+	(void)property;
+	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
+	if (data && data->session_id)
+		WebViewRuntime::Instance().ToggleInteractWindow(data->session_id);
 	return false;
 }
 
@@ -567,6 +637,8 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 	obs_property_list_add_string(sleep, obs_module_text("MuteAdSource.SleepMode.Always"), "always");
 	obs_property_list_add_string(sleep, obs_module_text("MuteAdSource.SleepMode.Off"), "off");
 
+	obs_properties_add_button2(props, kKeyInteractOpen, obs_module_text("MuteAdSource.InteractOpen"),
+				   OnInteractOpenClicked, data);
 	obs_properties_add_button2(props, kKeyReload, obs_module_text("MuteAdSource.Reload"), OnReloadClicked, data);
 
 	obs_properties_t *filter_props = obs_properties_create();
@@ -614,7 +686,7 @@ const obs_source_info *MuteAdSourceInfo()
 		g_source_info.id = kSourceId;
 		g_source_info.type = OBS_SOURCE_TYPE_INPUT;
 		g_source_info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CUSTOM_DRAW |
-					     OBS_SOURCE_DO_NOT_DUPLICATE;
+					     OBS_SOURCE_DO_NOT_DUPLICATE | OBS_SOURCE_INTERACTION;
 		g_source_info.get_name = [](void *) -> const char * { return obs_module_text("MuteAdSource.Name"); };
 		g_source_info.create = SourceCreate;
 		g_source_info.destroy = SourceDestroy;
@@ -629,6 +701,11 @@ const obs_source_info *MuteAdSourceInfo()
 		g_source_info.hide = SourceHide;
 		g_source_info.video_tick = SourceVideoTick;
 		g_source_info.video_render = SourceVideoRender;
+		g_source_info.mouse_click = SourceMouseClick;
+		g_source_info.mouse_move = SourceMouseMove;
+		g_source_info.mouse_wheel = SourceMouseWheel;
+		g_source_info.focus = SourceFocus;
+		g_source_info.key_click = SourceKeyClick;
 		g_source_info.icon_type = OBS_ICON_TYPE_BROWSER;
 	}
 	return &g_source_info;

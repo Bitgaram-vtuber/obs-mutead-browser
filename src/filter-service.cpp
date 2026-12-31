@@ -60,9 +60,10 @@ int64_t CacheAgeSeconds(const std::wstring &path)
 }
 
 // Downloads `url` over HTTP(S) with strict timeouts and a hard size cap.
-bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error)
+bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error, bool &retryable)
 {
 	out.clear();
+	retryable = false;
 	URL_COMPONENTS uc{};
 	uc.dwStructSize = sizeof(uc);
 	wchar_t host[256] = {};
@@ -90,13 +91,17 @@ bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error
 					     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
 					     WINHTTP_NO_PROXY_BYPASS, 0);
 	}
-	if (!session)
+	if (!session) {
+		error = L"네트워크 세션을 만들 수 없습니다";
+		retryable = true;
 		return false;
+	}
 	WinHttpSetTimeouts(session.handle, 8000, 8000, 12000, 12000);
 
 	WinHttpHandle connect(WinHttpConnect(session.handle, host, uc.nPort, 0));
 	if (!connect) {
 		error = L"서버에 연결할 수 없습니다";
+		retryable = true;
 		return false;
 	}
 
@@ -111,6 +116,7 @@ bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error
 						 WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
 	if (!request) {
 		error = L"요청을 만들 수 없습니다";
+		retryable = true;
 		return false;
 	}
 	const wchar_t *headers = L"Accept: text/plain, */*\r\nCache-Control: no-cache\r\n";
@@ -120,6 +126,7 @@ bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error
 	if (!WinHttpSendRequest(request.handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
 	    !WinHttpReceiveResponse(request.handle, nullptr)) {
 		error = L"네트워크 요청에 실패했습니다 (오프라인 상태일 수 있습니다)";
+		retryable = true;
 		return false;
 	}
 
@@ -129,6 +136,9 @@ bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error
 				 WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX) ||
 	    status != 200) {
 		error = L"HTTP 상태 코드 " + std::to_wstring(status);
+		// Rate limiting (429), request timeout (408), and server-side 5xx are transient;
+		// other HTTP statuses (403/404/...) are treated as permanent until the next refresh.
+		retryable = status == 408 || status == 425 || status == 429 || (status >= 500 && status <= 599);
 		return false;
 	}
 
@@ -151,7 +161,8 @@ bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error
 		out.append(buffer, read);
 	}
 	if (out.empty()) {
-		error = L"빈 응답을 받았습니다";
+		error = L"빈 응답을 받았습니다 (일시적인 서버 오류일 수 있습니다)";
+		retryable = true;
 		return false;
 	}
 	return true;
@@ -489,28 +500,59 @@ void FilterService::NotifyWorker(bool force)
 	wake_cv_.notify_all();
 }
 
+void FilterService::ClearRetry(const std::string &key)
+{
+	std::lock_guard<std::mutex> lock(retry_m_);
+	retry_.erase(key);
+}
+
+UINT FilterService::ScheduleRetry(const std::string &key)
+{
+	std::lock_guard<std::mutex> lock(retry_m_);
+	RetryEntry &entry = retry_[key];
+	entry.attempt += 1;
+	// 15s -> 30s -> 60s -> 120s, capped at 120s.
+	static constexpr int kDelaysSeconds[] = {15, 30, 60, 120};
+	const int index = std::min<int>(entry.attempt - 1, static_cast<int>(ARRAYSIZE(kDelaysSeconds)) - 1);
+	const UINT delay = static_cast<UINT>(kDelaysSeconds[index]);
+	entry.next_attempt = std::chrono::steady_clock::now() + std::chrono::seconds(delay);
+	return delay;
+}
+
+std::chrono::steady_clock::time_point FilterService::NextRetryDeadline() const
+{
+	const auto now = std::chrono::steady_clock::now();
+	auto next = now + kRefreshInterval;
+	std::lock_guard<std::mutex> lock(retry_m_);
+	for (const auto &entry : retry_) {
+		if (entry.second.next_attempt < next)
+			next = entry.second.next_attempt;
+	}
+	if (next < now)
+		next = now;
+	return next;
+}
+
 void FilterService::WorkerLoop()
 {
 	// Initial background refresh shortly after start (does not block OBS startup).
+	bool force = false;
 	{
 		std::unique_lock<std::mutex> lock(wake_m_);
-		wake_cv_.wait_for(lock, std::chrono::seconds(2), [this] { return stop_flag_; });
+		wake_cv_.wait_for(lock, std::chrono::seconds(2), [this] { return stop_flag_ || wake_flag_; });
 		if (stop_flag_)
 			return;
 		wake_flag_ = false;
-	}
-	bool force = false;
-	{
-		std::lock_guard<std::mutex> lock(wake_m_);
 		force = wake_force_;
 		wake_force_ = false;
 	}
 	RefreshNow(force);
 
 	for (;;) {
+		const auto deadline = NextRetryDeadline();
 		{
 			std::unique_lock<std::mutex> lock(wake_m_);
-			wake_cv_.wait_for(lock, kRefreshInterval, [this] { return stop_flag_ || wake_flag_; });
+			wake_cv_.wait_until(lock, deadline, [this] { return stop_flag_ || wake_flag_; });
 			if (stop_flag_)
 				break;
 			wake_flag_ = false;
@@ -540,6 +582,21 @@ void FilterService::RefreshNow(bool force)
 	for (const auto &url : settings.custom_urls)
 		targets.push_back({url, url});
 
+	// Drop retry state for lists that are no longer selected so they cannot keep the
+	// worker waking up for nothing.
+	{
+		std::set<std::string> active_keys;
+		for (const auto &target : targets)
+			active_keys.insert(target.key);
+		std::lock_guard<std::mutex> lock(retry_m_);
+		for (auto it = retry_.begin(); it != retry_.end();) {
+			if (active_keys.find(it->first) == active_keys.end())
+				it = retry_.erase(it);
+			else
+				++it;
+		}
+	}
+
 	int refreshed = 0;
 	int skipped = 0;
 	int failed = 0;
@@ -549,19 +606,45 @@ void FilterService::RefreshNow(bool force)
 			if (stop_flag_)
 				break;
 		}
+		const auto now = std::chrono::steady_clock::now();
+		bool retry_pending = false;
+		bool retry_due = false;
+		{
+			std::lock_guard<std::mutex> lock(retry_m_);
+			auto it = retry_.find(target.key);
+			if (it != retry_.end()) {
+				retry_pending = true;
+				retry_due = it->second.next_attempt <= now;
+			}
+		}
 		const int64_t age = CacheAgeSeconds(CachePath(target.key));
-		if (!force && age >= 0 && age < kStaleAfterSeconds) {
-			++skipped;
-			continue;
+		if (!force) {
+			if (retry_pending && !retry_due) {
+				++skipped;
+				continue;
+			}
+			// A target waiting on a retry must be attempted even if an older cache exists.
+			if (!retry_pending && age >= 0 && age < kStaleAfterSeconds) {
+				++skipped;
+				continue;
+			}
 		}
 
 		std::string text;
 		std::wstring error;
+		bool retryable = false;
 		Log(LOG_INFO, "필터 목록 다운로드 중: %s", target.url.c_str());
-		if (!HttpDownload(Utf8ToWide(target.url), text, error)) {
+		if (!HttpDownload(Utf8ToWide(target.url), text, error, retryable)) {
 			++failed;
-			Log(LOG_WARNING, "필터 목록 다운로드 실패 (%s): %s", target.url.c_str(),
-			    WideToUtf8(error).c_str());
+			if (retryable) {
+				const UINT delay = ScheduleRetry(target.key);
+				Log(LOG_WARNING, "필터 목록 다운로드 실패 (%s): %s — %u초 후 재시도",
+				    target.url.c_str(), WideToUtf8(error).c_str(), delay);
+			} else {
+				ClearRetry(target.key);
+				Log(LOG_WARNING, "필터 목록 다운로드 실패 (%s): %s", target.url.c_str(),
+				    WideToUtf8(error).c_str());
+			}
 			continue;
 		}
 		{
@@ -569,12 +652,14 @@ void FilterService::RefreshNow(bool force)
 			std::string message;
 			if (!ffi_.SetListText(target.key, text, &message)) {
 				++failed;
+				ClearRetry(target.key);
 				Log(LOG_WARNING, "필터 목록 '%s' 엔진 적재 실패: %s", target.url.c_str(),
 				    message.c_str());
 				continue;
 			}
 		}
 		WriteCache(target.key, text);
+		ClearRetry(target.key);
 		++refreshed;
 	}
 

@@ -42,6 +42,35 @@ inline const char *SleepModeKey(SleepMode mode)
 	}
 }
 
+// OBS interaction modifier bit layout (see libobs/obs-interaction.h). MuteAd keeps these
+// values locally so the WebView2 runtime does not depend on OBS headers beyond obs-module.
+namespace interact_mod {
+constexpr uint32_t kCaps = 1u << 0;
+constexpr uint32_t kShift = 1u << 1;
+constexpr uint32_t kControl = 1u << 2;
+constexpr uint32_t kAlt = 1u << 3;
+constexpr uint32_t kMouseLeft = 1u << 4;
+constexpr uint32_t kMouseMiddle = 1u << 5;
+constexpr uint32_t kMouseRight = 1u << 6;
+constexpr uint32_t kCommand = 1u << 7;
+constexpr uint32_t kNumLock = 1u << 8;
+constexpr uint32_t kIsKeyPad = 1u << 9;
+constexpr uint32_t kIsLeft = 1u << 10;
+constexpr uint32_t kIsRight = 1u << 11;
+} // namespace interact_mod
+
+constexpr int32_t kMouseLeftButton = 0;
+constexpr int32_t kMouseMiddleButton = 1;
+constexpr int32_t kMouseRightButton = 2;
+
+struct KeyInput {
+	uint32_t modifiers = 0;
+	std::string text;
+	uint32_t native_modifiers = 0;
+	uint32_t native_scancode = 0;
+	uint32_t native_vkey = 0;
+};
+
 // Lock-free status shared between a WebView2 session and its OBS source.
 struct SessionShared {
 	std::atomic<uint64_t> blocked_requests{0};
@@ -92,6 +121,20 @@ public:
 	void SetCustomCss(uint64_t session_id, const std::string &custom_css);
 	void RefreshCosmetic(uint64_t session_id);
 	void ReloadAll();
+
+	// Track A (OBS Interact window) input. Coordinates are source pixels; modifiers use
+	// the OBS `INTERACT_*` bits.
+	void SendMouseClick(uint64_t session_id, int32_t x, int32_t y, uint32_t modifiers, int32_t type, bool mouse_up,
+			    uint32_t click_count);
+	void SendMouseMove(uint64_t session_id, int32_t x, int32_t y, uint32_t modifiers, bool mouse_leave);
+	void SendMouseWheel(uint64_t session_id, int32_t x, int32_t y, uint32_t modifiers, int32_t x_delta,
+			    int32_t y_delta);
+	void SendKey(uint64_t session_id, const KeyInput &key, bool key_up);
+	void SendFocus(uint64_t session_id, bool focus);
+
+	// Track B (native Win32 IME popup window). Toggles open/close on the UI thread; wakes a
+	// sleeping WebView2 session immediately when opening. Safe to call from any thread.
+	void ToggleInteractWindow(uint64_t session_id);
 
 private:
 	struct Impl;

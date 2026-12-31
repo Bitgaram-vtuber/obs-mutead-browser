@@ -5,7 +5,9 @@
 #include "filter-service.hpp"
 
 #include <dcomp.h>
+#include <imm.h>
 #include <shellapi.h>
+#include <windowsx.h>
 #include <wrl.h>
 #include <wrl/client.h>
 #include <wrl/event.h>
@@ -16,6 +18,7 @@
 
 #include <algorithm>
 #include <map>
+#include <new>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -29,12 +32,22 @@ using Microsoft::WRL::ComPtr;
 enum : UINT {
 	WM_MUTEAD_TASK = WM_APP + 0x41,
 	WM_MUTEAD_QUIT = WM_APP + 0x42,
+	WM_MUTEAD_FOCUS_DELEGATE = WM_APP + 0x43,
+	WM_MUTEAD_POPUP_CLOSE_NOW = WM_APP + 0x44,
 };
 
 constexpr wchar_t kHostWindowClass[] = L"MuteAdHostWindow";
 constexpr wchar_t kTaskWindowClass[] = L"MuteAdTaskWindow";
+constexpr wchar_t kInteractWindowClass[] = L"MuteAdInteractWindow";
+constexpr UINT_PTR kDeferredMouseTimerId = 1;
+constexpr UINT kDeferredMouseDelayMs = 80;
+constexpr UINT_PTR kInteractionTimerId = 2;
+constexpr UINT_PTR kPopupCloseTimerId = 3;
+constexpr UINT kPopupCloseFallbackMs = 400;
+constexpr uint64_t kBackspaceClickGuardMs = 150;
 constexpr uint32_t kMaxRecoveriesPerWindow = 3;
 constexpr uint64_t kRecoveryWindowMs = 60000;
+constexpr uint64_t kInteractionWakeHoldMs = 8000;
 
 // Browser switches: no first-run/background/sync/extension/translation/notification traffic,
 // media may autoplay without a user gesture (required for OBS browser sources), and Edge's
@@ -121,6 +134,15 @@ std::wstring NavigableUrlOrBlank(const std::string &url)
 	return Utf8ToWide(trimmed);
 }
 
+struct PendingMouseEvent {
+	int32_t x = 0;
+	int32_t y = 0;
+	uint32_t modifiers = 0;
+	int32_t type = 0;
+	bool mouse_up = false;
+	uint32_t click_count = 0;
+};
+
 struct Session {
 	uint64_t id = 0;
 	std::shared_ptr<SessionShared> shared;
@@ -131,6 +153,22 @@ struct Session {
 	HWND host_window = nullptr;
 	uint32_t width = 0;
 	uint32_t height = 0;
+
+	// Track A/B interaction state (UI thread only).
+	HWND popup_hwnd = nullptr;
+	uint32_t popup_client_w = 0;
+	uint32_t popup_client_h = 0;
+	bool popup_active = false;
+	bool popup_ready = false;
+	uint64_t interaction_wake_until = 0;
+	uint64_t last_backspace_tick = 0;
+	std::vector<KeyInput> pressed_keys;
+	bool mouse_left_down = false;
+	bool mouse_middle_down = false;
+	bool mouse_right_down = false;
+	std::vector<PendingMouseEvent> pending_mouse;
+	POINT last_mouse_point{0, 0};
+	bool has_last_mouse_point = false;
 
 	// Desired/current state.
 	std::string desired_url;
@@ -145,6 +183,7 @@ struct Session {
 	ComPtr<ICoreWebView2Environment> env_ref;
 	ComPtr<IDCompositionDevice> dcomp;
 	ComPtr<IDCompositionTarget> dcomp_target;
+	ComPtr<IDCompositionTarget> popup_target;
 	ComPtr<IDCompositionVisual> root_visual;
 	ComPtr<ICoreWebView2CompositionController> composition;
 	ComPtr<ICoreWebView2Controller> controller;
@@ -162,6 +201,279 @@ struct Session {
 	bool recovery_exhausted = false;
 };
 
+struct CdpKeyInfo {
+	std::string key;
+	std::string code;
+	std::string text;
+	int vk = 0;
+	int location = 0;
+	bool keypad = false;
+};
+
+bool HasNonAscii(const std::string &text)
+{
+	for (unsigned char c : text) {
+		if (c >= 0x80)
+			return true;
+	}
+	return false;
+}
+
+bool IsPrintableAsciiSingle(const std::string &text)
+{
+	return text.size() == 1 && static_cast<unsigned char>(text[0]) >= 0x20 &&
+	       static_cast<unsigned char>(text[0]) < 0x7f;
+}
+
+int CdpModifiers(uint32_t modifiers)
+{
+	int result = 0;
+	if (modifiers & interact_mod::kAlt)
+		result |= 1;
+	if (modifiers & interact_mod::kControl)
+		result |= 2;
+	if (modifiers & interact_mod::kCommand)
+		result |= 4;
+	if (modifiers & interact_mod::kShift)
+		result |= 8;
+	return result;
+}
+
+CdpKeyInfo DescribeKey(const KeyInput &input)
+{
+	CdpKeyInfo info;
+	const uint32_t mods = input.modifiers;
+	const bool ctrl_or_alt = (mods & (interact_mod::kControl | interact_mod::kAlt)) != 0;
+	const bool printable = IsPrintableAsciiSingle(input.text);
+	uint32_t vk = input.native_vkey & 0xFFu;
+	const char ch = printable ? input.text[0] : '\0';
+
+	if (vk == 0 && printable) {
+		if (ch >= 'a' && ch <= 'z')
+			vk = static_cast<uint32_t>('A' + (ch - 'a'));
+		else if (ch >= 'A' && ch <= 'Z')
+			vk = static_cast<uint32_t>(ch);
+		else if (ch >= '0' && ch <= '9')
+			vk = static_cast<uint32_t>(ch);
+		else {
+			static const char *chars = "`-=[]\\;',./";
+			static const uint32_t keys[] = {0xC0, 0xBD, 0xBB, 0xDB, 0xDD, 0xDC, 0xBA, 0xDE, 0xBC, 0xBE, 0xBF};
+			for (size_t i = 0; chars[i]; ++i) {
+				if (ch == chars[i]) {
+					vk = keys[i];
+					break;
+				}
+			}
+		}
+		if (vk == 0 && ch == ' ')
+			vk = 0x20;
+	}
+	info.vk = static_cast<int>(vk);
+
+	if (vk >= 'A' && vk <= 'Z') {
+		const char base = static_cast<char>('a' + (vk - 'A'));
+		const char upper = static_cast<char>('A' + (vk - 'A'));
+		info.code = std::string("Key") + upper;
+		if (printable)
+			info.key.assign(1, ch);
+		else
+			info.key.assign(1, (mods & interact_mod::kShift) ? upper : base);
+		if (!ctrl_or_alt && !printable)
+			info.text = (mods & interact_mod::kShift) ? std::string(1, upper) : std::string(1, base);
+	} else if (vk >= '0' && vk <= '9') {
+		const char digit = static_cast<char>('0' + (vk - '0'));
+		info.code = std::string("Digit") + digit;
+		info.key.assign(1, printable ? ch : digit);
+		if (!ctrl_or_alt)
+			info.text.assign(1, printable ? ch : digit);
+	} else if (vk >= 0x60 && vk <= 0x69) {
+		const char digit = static_cast<char>('0' + (vk - 0x60));
+		info.code = std::string("Numpad") + digit;
+		info.key.assign(1, digit);
+		info.location = 3;
+		info.keypad = true;
+		if (!ctrl_or_alt)
+			info.text.assign(1, digit);
+	} else {
+		switch (vk) {
+		case 0x0D:
+			info.key = "Enter";
+			info.code = "Enter";
+			if (!ctrl_or_alt)
+				info.text = "\r";
+			break;
+		case 0x08:
+			info.key = "Backspace";
+			info.code = "Backspace";
+			break;
+		case 0x09:
+			info.key = "Tab";
+			info.code = "Tab";
+			break;
+		case 0x1B:
+			info.key = "Escape";
+			info.code = "Escape";
+			break;
+		case 0x20:
+			info.key = " ";
+			info.code = "Space";
+			if (!ctrl_or_alt)
+				info.text = " ";
+			break;
+		case 0x21:
+			info.key = "PageUp";
+			info.code = "PageUp";
+			break;
+		case 0x22:
+			info.key = "PageDown";
+			info.code = "PageDown";
+			break;
+		case 0x23:
+			info.key = "End";
+			info.code = "End";
+			break;
+		case 0x24:
+			info.key = "Home";
+			info.code = "Home";
+			break;
+		case 0x25:
+			info.key = "ArrowLeft";
+			info.code = "ArrowLeft";
+			break;
+		case 0x26:
+			info.key = "ArrowUp";
+			info.code = "ArrowUp";
+			break;
+		case 0x27:
+			info.key = "ArrowRight";
+			info.code = "ArrowRight";
+			break;
+		case 0x28:
+			info.key = "ArrowDown";
+			info.code = "ArrowDown";
+			break;
+		case 0x2D:
+			info.key = "Insert";
+			info.code = "Insert";
+			break;
+		case 0x2E:
+			info.key = "Delete";
+			info.code = "Delete";
+			break;
+		case 0x10:
+			info.key = "Shift";
+			info.code = "ShiftLeft";
+			info.location = 1;
+			break;
+		case 0x11:
+			info.key = "Control";
+			info.code = "ControlLeft";
+			info.location = 1;
+			break;
+		case 0x12:
+			info.key = "Alt";
+			info.code = "AltLeft";
+			info.location = 1;
+			break;
+		case 0x5B:
+			info.key = "Meta";
+			info.code = "MetaLeft";
+			info.location = 1;
+			break;
+		case 0x5C:
+			info.key = "Meta";
+			info.code = "MetaRight";
+			info.location = 2;
+			break;
+		default: {
+			if (vk >= 0x70 && vk <= 0x7B) {
+				const int fn = static_cast<int>(vk - 0x70) + 1;
+				info.key = "F" + std::to_string(fn);
+				info.code = info.key;
+				break;
+			}
+			struct OemKey {
+				uint32_t vk;
+				const char *key;
+				const char *code;
+			};
+			static const OemKey oem[] = {
+				{0xBA, ";", "Semicolon"}, {0xBB, "=", "Equal"},     {0xBC, ",", "Comma"},
+				{0xBD, "-", "Minus"},     {0xBE, ".", "Period"},     {0xBF, "/", "Slash"},
+				{0xC0, "`", "Backquote"}, {0xDB, "[", "BracketLeft"}, {0xDC, "\\", "Backslash"},
+				{0xDD, "]", "BracketRight"}, {0xDE, "'", "Quote"},
+			};
+			bool matched = false;
+			for (const auto &entry : oem) {
+				if (entry.vk == vk) {
+					info.code = entry.code;
+					info.key = printable ? std::string(1, ch) : std::string(entry.key);
+					if (!ctrl_or_alt)
+						info.text = printable ? input.text : std::string(entry.key);
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) {
+				if (printable) {
+					info.key = input.text;
+					info.code = "Unidentified";
+					if (!ctrl_or_alt)
+						info.text = input.text;
+					if (info.vk == 0)
+						info.vk = static_cast<int>(static_cast<unsigned char>(ch));
+				} else {
+					info.key = "Unidentified";
+					info.code = "Unidentified";
+				}
+			}
+			break;
+		}
+		}
+	}
+
+	if (ctrl_or_alt)
+		info.text.clear();
+	return info;
+}
+
+std::wstring BuildCdpKeyParams(const KeyInput &input, bool key_up, bool auto_repeat)
+{
+	const CdpKeyInfo info = DescribeKey(input);
+	const bool has_text = !key_up && !info.text.empty();
+	const char *type = key_up ? "keyUp" : (has_text ? "keyDown" : "rawKeyDown");
+	std::wstring json = L"{\"type\":\"";
+	json += Utf8ToWide(type);
+	json += L"\",\"modifiers\":";
+	json += std::to_wstring(CdpModifiers(input.modifiers));
+	json += L",\"key\":\"";
+	json += JsonEscapeWide(Utf8ToWide(info.key));
+	json += L"\",\"code\":\"";
+	json += JsonEscapeWide(Utf8ToWide(info.code));
+	json += L"\",\"windowsVirtualKeyCode\":";
+	json += std::to_wstring(info.vk);
+	json += L",\"nativeVirtualKeyCode\":";
+	json += std::to_wstring(info.vk);
+	if (info.location != 0) {
+		json += L",\"location\":";
+		json += std::to_wstring(info.location);
+	}
+	if (info.keypad)
+		json += L",\"isKeypad\":true";
+	if (auto_repeat)
+		json += L",\"autoRepeat\":true";
+	if (has_text) {
+		const std::wstring escaped = JsonEscapeWide(Utf8ToWide(info.text));
+		json += L",\"text\":\"";
+		json += escaped;
+		json += L"\",\"unmodifiedText\":\"";
+		json += escaped;
+		json += L"\"";
+	}
+	json += L"}";
+	return json;
+}
+
 } // namespace
 
 struct WebViewRuntime::Impl {
@@ -175,6 +487,15 @@ struct WebViewRuntime::Impl {
 
 	// Written by ThreadMain before `started` is published; read by other threads afterwards.
 	HWND message_window = nullptr;
+
+	struct HostContext {
+		Impl *impl = nullptr;
+		uint64_t session_id = 0;
+	};
+	struct PopupContext {
+		Impl *impl = nullptr;
+		uint64_t session_id = 0;
+	};
 
 	// UI thread only.
 	bool com_initialized = false;
@@ -239,6 +560,30 @@ struct WebViewRuntime::Impl {
 	void EvaluateSleep(Session *session);
 	void ResetRecovery(Session *session);
 	void UpdateBrowserProcessId();
+
+	// Track A / Track B helpers (UI thread only).
+	static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+	static LRESULT CALLBACK InteractWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+	void TouchInteraction(Session *session);
+	void ArmWakeTimer(Session *session);
+	POINT ToClientPoint(Session *session, int32_t x, int32_t y) const;
+	uint32_t MouseVirtualKeys(Session *session, uint32_t modifiers, bool include_obs_buttons) const;
+	void SendMouseClickNow(Session *session, const PendingMouseEvent &event);
+	void FlushDeferredMouse(Session *session);
+	void ReleaseInputs(Session *session, bool dispatch_key_up);
+	void SendCdp(Session *session, const wchar_t *method, const std::wstring &json);
+	void DispatchKeyDown(Session *session, const KeyInput &key, bool repeat);
+	void DispatchKeyUp(Session *session, const KeyInput &key);
+	void SendSafeCompositionEnd(Session *session, bool close_after);
+	void OpenInteractWindow(Session *session);
+	void RequestCloseInteractWindow(Session *session, bool close_after);
+	void CloseInteractWindow(Session *session);
+	void OnPopupResize(Session *session, bool force);
+	void OnPopupFocusGained(Session *session);
+	void OnPopupFocusLost(Session *session, HWND next_focus);
+	void RestoreHostSurface(Session *session);
+	void DestroyPopupWindowOnly(Session *session);
+	void ApplyControllerHost(Session *session);
 };
 
 bool WebViewRuntime::Impl::PostTask(std::function<void()> fn)
@@ -258,6 +603,134 @@ bool WebViewRuntime::Impl::PostTask(std::function<void()> fn)
 	return true;
 }
 
+LRESULT CALLBACK WebViewRuntime::Impl::HostWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	HostContext *ctx = reinterpret_cast<HostContext *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+	if (message == WM_NCCREATE) {
+		auto *cs = reinterpret_cast<CREATESTRUCTW *>(lparam);
+		ctx = static_cast<HostContext *>(cs ? cs->lpCreateParams : nullptr);
+		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx));
+	} else if (message == WM_NCDESTROY) {
+		delete ctx;
+		SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+		return DefWindowProcW(hwnd, message, wparam, lparam);
+	}
+	if (ctx && ctx->impl) {
+		Session *session = ctx->impl->FindSession(ctx->session_id);
+		if (session && message == WM_TIMER) {
+			if (wparam == kDeferredMouseTimerId) {
+				KillTimer(hwnd, kDeferredMouseTimerId);
+				ctx->impl->FlushDeferredMouse(session);
+				return 0;
+			}
+			if (wparam == kInteractionTimerId) {
+				KillTimer(hwnd, kInteractionTimerId);
+				const uint64_t now = GetTickCount64();
+				if (session->interaction_wake_until <= now)
+					session->interaction_wake_until = 0;
+				ctx->impl->EvaluateSleep(session);
+				ctx->impl->ArmWakeTimer(session);
+				return 0;
+			}
+		}
+	}
+	return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+LRESULT CALLBACK WebViewRuntime::Impl::InteractWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	PopupContext *ctx = reinterpret_cast<PopupContext *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+	if (message == WM_NCCREATE) {
+		auto *cs = reinterpret_cast<CREATESTRUCTW *>(lparam);
+		ctx = static_cast<PopupContext *>(cs ? cs->lpCreateParams : nullptr);
+		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx));
+	} else if (message == WM_NCDESTROY) {
+		delete ctx;
+		SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+		return DefWindowProcW(hwnd, message, wparam, lparam);
+	}
+
+	Impl *impl = ctx ? ctx->impl : nullptr;
+	Session *session = impl ? impl->FindSession(ctx->session_id) : nullptr;
+
+	switch (message) {
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_GETMINMAXINFO: {
+		auto *info = reinterpret_cast<MINMAXINFO *>(lparam);
+		if (info) {
+			info->ptMinTrackSize.x = 240;
+			info->ptMinTrackSize.y = 160;
+		}
+		return 0;
+	}
+	case WM_SETFOCUS:
+		// Never call MoveFocus synchronously from WM_SETFOCUS: WebView2 may still be in the
+		// middle of its own focus handling. Defer one message-loop tick and re-check focus.
+		PostMessageW(hwnd, WM_MUTEAD_FOCUS_DELEGATE, 0, 0);
+		return 0;
+	case WM_MUTEAD_FOCUS_DELEGATE:
+		if (session && session->popup_active && session->popup_hwnd == hwnd && GetFocus() == hwnd)
+			impl->OnPopupFocusGained(session);
+		return 0;
+	case WM_KILLFOCUS:
+		if (session && session->popup_active && session->popup_hwnd == hwnd)
+			impl->OnPopupFocusLost(session, reinterpret_cast<HWND>(wparam));
+		return 0;
+	case WM_SIZE:
+		if (session && session->popup_active && session->popup_hwnd == hwnd)
+			impl->OnPopupResize(session, false);
+		return 0;
+	case WM_EXITSIZEMOVE:
+		if (session && session->popup_active && session->popup_hwnd == hwnd)
+			impl->OnPopupResize(session, true);
+		return 0;
+	case WM_CLOSE:
+		if (session && session->popup_active && session->popup_hwnd == hwnd) {
+			impl->RequestCloseInteractWindow(session, true);
+			return 0;
+		}
+		break;
+	case WM_TIMER:
+		if (wparam == kPopupCloseTimerId) {
+			KillTimer(hwnd, kPopupCloseTimerId);
+			if (session && session->popup_active && session->popup_hwnd == hwnd)
+				impl->CloseInteractWindow(session);
+			else if (IsWindow(hwnd))
+				DestroyWindow(hwnd);
+			return 0;
+		}
+		break;
+	case WM_MUTEAD_POPUP_CLOSE_NOW:
+		KillTimer(hwnd, kPopupCloseTimerId);
+		if (session && session->popup_active && session->popup_hwnd == hwnd)
+			impl->CloseInteractWindow(session);
+		else if (IsWindow(hwnd))
+			DestroyWindow(hwnd);
+		return 0;
+	case WM_DESTROY:
+		if (session && session->popup_hwnd == hwnd) {
+			// Unexpected destruction (for example system shutdown): restore the offscreen host
+			// surface on the next UI tick instead of leaving the controller parented to a dead HWND.
+			session->popup_hwnd = nullptr;
+			session->popup_active = false;
+			session->popup_ready = false;
+			const uint64_t id = ctx->session_id;
+			impl->PostTask([impl, id] {
+				Session *current = impl->FindSession(id);
+				if (!current)
+					return;
+				impl->RestoreHostSurface(current);
+				impl->TouchInteraction(current);
+			});
+		}
+		return 0;
+	default:
+		break;
+	}
+	return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
 void WebViewRuntime::Impl::ThreadMain()
 {
 	// STA: WebView2 controllers and the composition controller require an STA with a pump.
@@ -266,10 +739,19 @@ void WebViewRuntime::Impl::ThreadMain()
 	const HINSTANCE instance = GetModuleHandleW(nullptr);
 	WNDCLASSEXW host_class{};
 	host_class.cbSize = sizeof(host_class);
-	host_class.lpfnWndProc = DefWindowProcW;
+	host_class.lpfnWndProc = HostWndProc;
 	host_class.hInstance = instance;
 	host_class.lpszClassName = kHostWindowClass;
 	RegisterClassExW(&host_class);
+
+	WNDCLASSEXW interact_class{};
+	interact_class.cbSize = sizeof(interact_class);
+	interact_class.style = CS_HREDRAW | CS_VREDRAW;
+	interact_class.lpfnWndProc = InteractWndProc;
+	interact_class.hInstance = instance;
+	interact_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	interact_class.lpszClassName = kInteractWindowClass;
+	RegisterClassExW(&interact_class);
 
 	WNDCLASSEXW task_class{};
 	task_class.cbSize = sizeof(task_class);
@@ -323,10 +805,14 @@ void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t
 	// Host window: hidden from the taskbar/Alt-Tab, never activated, no redirection bitmap
 	// (content is presented purely through DirectComposition), and parked off-screen.
 	const DWORD ex_style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+	auto *host_ctx = new (std::nothrow) HostContext{this, id};
+	if (!host_ctx)
+		return;
 	HWND host = CreateWindowExW(ex_style, kHostWindowClass, L"MuteAd", WS_POPUP, -32000, -32000,
 				    static_cast<int>(session->width), static_cast<int>(session->height), nullptr, nullptr,
-				    GetModuleHandleW(nullptr), nullptr);
+				    GetModuleHandleW(nullptr), host_ctx);
 	if (!host) {
+		delete host_ctx;
 		Log(LOG_ERROR, "MuteAd: 호스트 창 생성 실패 (%lu)", GetLastError());
 		return;
 	}
@@ -380,6 +866,13 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 
 	// (2) Environment reference held by this session.
 	session.env_ref.Reset();
+
+	// Popup window (if any) must be gone before the controller is closed or the session erased.
+	DestroyPopupWindowOnly(session);
+	KillTimer(session.host_window, kDeferredMouseTimerId);
+	KillTimer(session.host_window, kInteractionTimerId);
+	session.pending_mouse.clear();
+	session.pressed_keys.clear();
 
 	// (3) Controller / Composition.
 	session.controller_ready = false;
@@ -523,6 +1016,7 @@ void WebViewRuntime::Impl::OnControllerCreated(uint64_t id, HRESULT result,
 	if (FAILED(visual_hr))
 		Log(LOG_WARNING, "MuteAd: 루트 비주얼 연결 실패 (%s)", HrString(visual_hr).c_str());
 	session->dcomp->Commit();
+	ApplyControllerHost(session);
 
 	HRESULT hr = session->controller->get_CoreWebView2(session->webview.GetAddressOf());
 	if (FAILED(hr) || !session->webview) {
@@ -547,6 +1041,11 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 {
 	session->controller_ready = false;
 	session->suspending = false;
+	session->pressed_keys.clear();
+	session->pending_mouse.clear();
+	session->mouse_left_down = false;
+	session->mouse_middle_down = false;
+	session->mouse_right_down = false;
 	if (session->composition)
 		session->composition->put_RootVisualTarget(nullptr);
 	if (session->controller)
@@ -993,11 +1492,19 @@ void WebViewRuntime::Impl::EvaluateSleep(Session *session)
 	if (!session->controller)
 		return;
 
+	const uint64_t now = GetTickCount64();
+	const bool interacting =
+		session->popup_active || (session->interaction_wake_until != 0 && session->interaction_wake_until > now);
 	const bool hidden = !session->stream_visible;
 	bool full_suspend = false;
 	bool pause_capture = false;
 
-	if (hidden) {
+	if (interacting) {
+		// Any OBS Interact input or an open native interact window wakes the session
+		// immediately and keeps both WebView2 and WGC capture alive until the hold expires.
+		full_suspend = false;
+		pause_capture = false;
+	} else if (hidden) {
 		switch (session->sleep_mode) {
 		case SleepMode::Always:
 			// Always full sleep when hidden, regardless of audio or realtime connections.
@@ -1071,6 +1578,458 @@ void WebViewRuntime::Impl::EvaluateSleep(Session *session)
 						      })
 						      .Get());
 	}
+}
+
+void WebViewRuntime::Impl::TouchInteraction(Session *session)
+{
+	if (!session)
+		return;
+	session->interaction_wake_until = GetTickCount64() + kInteractionWakeHoldMs;
+	EvaluateSleep(session);
+	ArmWakeTimer(session);
+}
+
+void WebViewRuntime::Impl::ArmWakeTimer(Session *session)
+{
+	if (!session || !session->host_window)
+		return;
+	const uint64_t now = GetTickCount64();
+	if (session->interaction_wake_until > now) {
+		uint64_t remaining = session->interaction_wake_until - now;
+		if (remaining > 0x7fffffffu)
+			remaining = 0x7fffffffu;
+		SetTimer(session->host_window, kInteractionTimerId, static_cast<UINT>(std::max<uint64_t>(1, remaining)),
+			 nullptr);
+	} else {
+		KillTimer(session->host_window, kInteractionTimerId);
+	}
+}
+
+POINT WebViewRuntime::Impl::ToClientPoint(Session *session, int32_t x, int32_t y) const
+{
+	uint32_t src_w = std::max<uint32_t>(1, session->width);
+	uint32_t src_h = std::max<uint32_t>(1, session->height);
+	uint32_t dst_w = src_w;
+	uint32_t dst_h = src_h;
+	if (session->popup_active && session->popup_hwnd && session->popup_client_w > 0 &&
+	    session->popup_client_h > 0) {
+		dst_w = session->popup_client_w;
+		dst_h = session->popup_client_h;
+	}
+	int64_t cx = std::clamp<int64_t>(x, 0, static_cast<int64_t>(src_w) - 1);
+	int64_t cy = std::clamp<int64_t>(y, 0, static_cast<int64_t>(src_h) - 1);
+	POINT point{};
+	point.x = static_cast<LONG>(std::clamp<int64_t>((cx * dst_w + src_w / 2) / src_w, 0,
+							static_cast<int64_t>(dst_w) - 1));
+	point.y = static_cast<LONG>(std::clamp<int64_t>((cy * dst_h + src_h / 2) / src_h, 0,
+							static_cast<int64_t>(dst_h) - 1));
+	return point;
+}
+
+uint32_t WebViewRuntime::Impl::MouseVirtualKeys(Session *session, uint32_t modifiers,
+						bool include_obs_buttons) const
+{
+	uint32_t keys = 0;
+	if (modifiers & interact_mod::kShift)
+		keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_SHIFT;
+	if (modifiers & interact_mod::kControl)
+		keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL;
+	if (session->mouse_left_down || (include_obs_buttons && (modifiers & interact_mod::kMouseLeft)))
+		keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON;
+	if (session->mouse_middle_down || (include_obs_buttons && (modifiers & interact_mod::kMouseMiddle)))
+		keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_MIDDLE_BUTTON;
+	if (session->mouse_right_down || (include_obs_buttons && (modifiers & interact_mod::kMouseRight)))
+		keys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_RIGHT_BUTTON;
+	return keys;
+}
+
+void WebViewRuntime::Impl::SendMouseClickNow(Session *session, const PendingMouseEvent &event)
+{
+	if (!session || !session->composition)
+		return;
+	COREWEBVIEW2_MOUSE_EVENT_KIND kind = COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE;
+	switch (event.type) {
+	case kMouseLeftButton:
+		if (event.mouse_up) {
+			session->mouse_left_down = false;
+			kind = COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP;
+		} else {
+			session->mouse_left_down = true;
+			kind = event.click_count >= 2 ? COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOUBLE_CLICK
+						      : COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN;
+		}
+		break;
+	case kMouseMiddleButton:
+		if (event.mouse_up) {
+			session->mouse_middle_down = false;
+			kind = COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_UP;
+		} else {
+			session->mouse_middle_down = true;
+			kind = event.click_count >= 2 ? COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOUBLE_CLICK
+						      : COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOWN;
+		}
+		break;
+	case kMouseRightButton:
+		if (event.mouse_up) {
+			session->mouse_right_down = false;
+			kind = COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP;
+		} else {
+			session->mouse_right_down = true;
+			kind = event.click_count >= 2 ? COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOUBLE_CLICK
+						      : COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN;
+		}
+		break;
+	default:
+		return;
+	}
+	const POINT point = ToClientPoint(session, event.x, event.y);
+	const uint32_t keys = MouseVirtualKeys(session, event.modifiers, false);
+	session->composition->SendMouseInput(kind, static_cast<COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS>(keys), 0,
+					     point);
+	session->last_mouse_point = point;
+	session->has_last_mouse_point = true;
+}
+
+void WebViewRuntime::Impl::FlushDeferredMouse(Session *session)
+{
+	if (!session)
+		return;
+	std::vector<PendingMouseEvent> pending;
+	pending.swap(session->pending_mouse);
+	for (const PendingMouseEvent &event : pending)
+		SendMouseClickNow(session, event);
+}
+
+void WebViewRuntime::Impl::ReleaseInputs(Session *session, bool dispatch_key_up)
+{
+	if (!session)
+		return;
+	if (session->host_window)
+		KillTimer(session->host_window, kDeferredMouseTimerId);
+	session->pending_mouse.clear();
+	if (dispatch_key_up && session->webview) {
+		for (const KeyInput &key : session->pressed_keys) {
+			if (HasNonAscii(key.text))
+				continue;
+			SendCdp(session, L"Input.dispatchKeyEvent", BuildCdpKeyParams(key, true, false));
+		}
+	}
+	session->pressed_keys.clear();
+	if (session->composition) {
+		const POINT point = session->has_last_mouse_point ? session->last_mouse_point : POINT{0, 0};
+		auto release = [&](bool &down, COREWEBVIEW2_MOUSE_EVENT_KIND kind) {
+			if (!down)
+				return;
+			down = false;
+			const uint32_t keys = MouseVirtualKeys(session, 0, false);
+			session->composition->SendMouseInput(
+				kind, static_cast<COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS>(keys), 0, point);
+		};
+		release(session->mouse_left_down, COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP);
+		release(session->mouse_middle_down, COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_UP);
+		release(session->mouse_right_down, COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP);
+	}
+}
+
+void WebViewRuntime::Impl::SendCdp(Session *session, const wchar_t *method, const std::wstring &json)
+{
+	if (!session || !session->webview || !method)
+		return;
+	auto done = Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+		[](HRESULT result, LPCWSTR) -> HRESULT {
+			if (FAILED(result))
+				Log(LOG_DEBUG, "MuteAd: CDP 호출 실패 (%s)", HrString(result).c_str());
+			return S_OK;
+		});
+	const HRESULT hr = session->webview->CallDevToolsProtocolMethod(method, json.c_str(), done.Get());
+	if (FAILED(hr))
+		Log(LOG_DEBUG, "MuteAd: CallDevToolsProtocolMethod(%s) 실패 (%s)", WideToUtf8(method).c_str(),
+		    HrString(hr).c_str());
+}
+
+void WebViewRuntime::Impl::DispatchKeyDown(Session *session, const KeyInput &key, bool repeat)
+{
+	if (!session || !session->webview)
+		return;
+	if (HasNonAscii(key.text)) {
+		const std::wstring json = L"{\"text\":\"" + JsonEscapeWide(Utf8ToWide(key.text)) + L"\"}";
+		SendCdp(session, L"Input.insertText", json);
+		return;
+	}
+	SendCdp(session, L"Input.dispatchKeyEvent", BuildCdpKeyParams(key, false, repeat));
+}
+
+void WebViewRuntime::Impl::DispatchKeyUp(Session *session, const KeyInput &key)
+{
+	if (!session || !session->webview)
+		return;
+	if (HasNonAscii(key.text))
+		return;
+	SendCdp(session, L"Input.dispatchKeyEvent", BuildCdpKeyParams(key, true, false));
+}
+
+void WebViewRuntime::Impl::SendSafeCompositionEnd(Session *session, bool close_after)
+{
+	if (!session)
+		return;
+	if (!session->webview) {
+		if (close_after && session->popup_active && session->popup_hwnd && IsWindow(session->popup_hwnd))
+			PostMessageW(session->popup_hwnd, WM_MUTEAD_POPUP_CLOSE_NOW, 0, 0);
+		return;
+	}
+	// Escape cancels an in-flight IME composition, then blur commits/tears down the editing
+	// host before the native window is hidden or loses focus (WebView2 #5475).
+	KeyInput escape;
+	escape.native_vkey = 0x1B;
+	SendCdp(session, L"Input.dispatchKeyEvent", BuildCdpKeyParams(escape, false, false));
+	SendCdp(session, L"Input.dispatchKeyEvent", BuildCdpKeyParams(escape, true, false));
+	const uint64_t id = session->id;
+	auto done = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+		[this, id, close_after](HRESULT, LPCWSTR) -> HRESULT {
+			if (close_after) {
+				Session *current = FindSession(id);
+				if (current && current->popup_active && current->popup_hwnd &&
+				    IsWindow(current->popup_hwnd))
+					PostMessageW(current->popup_hwnd, WM_MUTEAD_POPUP_CLOSE_NOW, 0, 0);
+			}
+			return S_OK;
+		});
+	const HRESULT hr = session->webview->ExecuteScript(
+		L"(function(){try{var e=document.activeElement;if(e&&typeof e.blur==='function'){e.blur();}}catch(x){}})();",
+		done.Get());
+	if (FAILED(hr) && close_after && session->popup_active && session->popup_hwnd &&
+	    IsWindow(session->popup_hwnd))
+		PostMessageW(session->popup_hwnd, WM_MUTEAD_POPUP_CLOSE_NOW, 0, 0);
+}
+
+void WebViewRuntime::Impl::ApplyControllerHost(Session *session)
+{
+	if (!session || !session->controller)
+		return;
+	const bool popup = session->popup_active && session->popup_hwnd && IsWindow(session->popup_hwnd);
+	HWND parent = popup ? session->popup_hwnd : session->host_window;
+	if (!parent)
+		return;
+	RECT bounds{0, 0, static_cast<LONG>(session->width), static_cast<LONG>(session->height)};
+	if (popup) {
+		RECT client{};
+		GetClientRect(parent, &client);
+		const LONG cw = std::max<LONG>(1, client.right - client.left);
+		const LONG ch = std::max<LONG>(1, client.bottom - client.top);
+		bounds = RECT{0, 0, cw, ch};
+		session->popup_client_w = static_cast<uint32_t>(cw);
+		session->popup_client_h = static_cast<uint32_t>(ch);
+	}
+	session->controller->put_ParentWindow(parent);
+	session->controller->put_Bounds(bounds);
+	session->controller->NotifyParentWindowPositionChanged();
+}
+
+void WebViewRuntime::Impl::OpenInteractWindow(Session *session)
+{
+	if (!session)
+		return;
+	if (session->popup_hwnd && IsWindow(session->popup_hwnd)) {
+		ShowWindow(session->popup_hwnd, SW_SHOWNORMAL);
+		SetForegroundWindow(session->popup_hwnd);
+		SetFocus(session->popup_hwnd);
+		TouchInteraction(session);
+		return;
+	}
+
+	// Wake a sleeping session before reparenting/capturing the popup.
+	session->interaction_wake_until = GetTickCount64() + kInteractionWakeHoldMs;
+	EvaluateSleep(session);
+	ArmWakeTimer(session);
+
+	const DWORD style = WS_OVERLAPPEDWINDOW;
+	RECT rc{0, 0, static_cast<LONG>(std::max<uint32_t>(16, session->width)),
+		static_cast<LONG>(std::max<uint32_t>(16, session->height))};
+	AdjustWindowRectEx(&rc, style, FALSE, 0);
+	auto *ctx = new (std::nothrow) PopupContext{this, session->id};
+	if (!ctx)
+		return;
+	const std::wstring title = Utf8ToWide(obs_module_text("MuteAd.InteractWindowTitle"));
+	HWND popup = CreateWindowExW(0, kInteractWindowClass, title.empty() ? L"MuteAd Interact" : title.c_str(), style,
+				     CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr,
+				     GetModuleHandleW(nullptr), ctx);
+	if (!popup) {
+		delete ctx;
+		Log(LOG_ERROR, "MuteAd: 상호작용 창 생성 실패 (%lu)", GetLastError());
+		return;
+	}
+
+	session->popup_hwnd = popup;
+	session->popup_active = true;
+	session->popup_ready = false;
+	RECT client{};
+	GetClientRect(popup, &client);
+	session->popup_client_w = static_cast<uint32_t>(std::max<LONG>(1, client.right - client.left));
+	session->popup_client_h = static_cast<uint32_t>(std::max<LONG>(1, client.bottom - client.top));
+
+	// Move the shared DirectComposition visual tree from the offscreen host to the popup
+	// before the window becomes visible so the first presented frame is already WebView2.
+	if (session->dcomp && session->dcomp_target && session->root_visual) {
+		ComPtr<IDCompositionTarget> target;
+		HRESULT hr = session->dcomp->CreateTargetForHwnd(popup, TRUE, target.GetAddressOf());
+		if (SUCCEEDED(hr) && target) {
+			session->dcomp_target->SetRoot(nullptr);
+			hr = target->SetRoot(session->root_visual.Get());
+			if (SUCCEEDED(hr)) {
+				session->popup_target = target;
+				session->dcomp->Commit();
+			} else {
+				session->dcomp_target->SetRoot(session->root_visual.Get());
+				session->dcomp->Commit();
+				Log(LOG_WARNING, "MuteAd: 팝업 DirectComposition 연결 실패 (%s)",
+				    HrString(hr).c_str());
+			}
+		} else {
+			Log(LOG_WARNING, "MuteAd: 팝업 DirectComposition 대상 생성 실패 (%s)", HrString(hr).c_str());
+		}
+	}
+
+	ApplyControllerHost(session);
+	if (session->controller)
+		session->controller->put_IsVisible(TRUE);
+
+	ShowWindow(popup, SW_SHOWNORMAL);
+	UpdateWindow(popup);
+
+	if (session->capture) {
+		session->capture->Stop();
+		if (!session->capture->Start(popup, session->popup_client_w, session->popup_client_h))
+			Log(LOG_WARNING, "MuteAd: 팝업 WGC 캡처 시작 실패");
+	}
+	session->popup_ready = true;
+
+	// Waking the session here also resumes a suspended WebView and re-enables WGC capture.
+	TouchInteraction(session);
+	SetForegroundWindow(popup);
+	SetFocus(popup);
+}
+
+void WebViewRuntime::Impl::OnPopupResize(Session *session, bool force)
+{
+	if (!session || !session->popup_active || !session->popup_ready || !session->popup_hwnd)
+		return;
+	RECT client{};
+	if (!GetClientRect(session->popup_hwnd, &client))
+		return;
+	const uint32_t w = static_cast<uint32_t>(std::max<LONG>(1, client.right - client.left));
+	const uint32_t h = static_cast<uint32_t>(std::max<LONG>(1, client.bottom - client.top));
+	const bool changed = w != session->popup_client_w || h != session->popup_client_h;
+	if (!changed && !force)
+		return;
+	session->popup_client_w = w;
+	session->popup_client_h = h;
+	if (session->controller) {
+		const RECT bounds{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)};
+		session->controller->put_Bounds(bounds);
+		session->controller->NotifyParentWindowPositionChanged();
+	}
+	if (changed && session->capture)
+		session->capture->Resize(w, h);
+}
+
+void WebViewRuntime::Impl::OnPopupFocusGained(Session *session)
+{
+	if (!session || !session->popup_active)
+		return;
+	if (session->controller)
+		session->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+	TouchInteraction(session);
+}
+
+void WebViewRuntime::Impl::OnPopupFocusLost(Session *session, HWND next_focus)
+{
+	if (!session)
+		return;
+	if (next_focus && session->popup_hwnd &&
+	    (next_focus == session->popup_hwnd || IsChild(session->popup_hwnd, next_focus)))
+		return;
+	ReleaseInputs(session, true);
+	SendSafeCompositionEnd(session, false);
+}
+
+void WebViewRuntime::Impl::RestoreHostSurface(Session *session)
+{
+	if (!session)
+		return;
+	if (session->controller && session->host_window) {
+		session->controller->put_ParentWindow(session->host_window);
+		const RECT bounds{0, 0, static_cast<LONG>(session->width), static_cast<LONG>(session->height)};
+		session->controller->put_Bounds(bounds);
+		session->controller->NotifyParentWindowPositionChanged();
+	}
+	if (session->dcomp && session->dcomp_target && session->root_visual) {
+		if (session->popup_target)
+			session->popup_target->SetRoot(nullptr);
+		session->popup_target.Reset();
+		session->dcomp_target->SetRoot(session->root_visual.Get());
+		session->dcomp->Commit();
+	} else {
+		session->popup_target.Reset();
+	}
+	if (session->capture && session->host_window) {
+		session->capture->Stop();
+		if (!session->capture->Start(session->host_window, session->width, session->height))
+			Log(LOG_WARNING, "MuteAd: 호스트 WGC 캡처 복귀 실패");
+	}
+	EvaluateSleep(session);
+}
+
+void WebViewRuntime::Impl::DestroyPopupWindowOnly(Session *session)
+{
+	if (!session)
+		return;
+	session->popup_active = false;
+	session->popup_ready = false;
+	HWND popup = session->popup_hwnd;
+	session->popup_hwnd = nullptr;
+	session->popup_client_w = 0;
+	session->popup_client_h = 0;
+	if (session->popup_target) {
+		session->popup_target->SetRoot(nullptr);
+		session->popup_target.Reset();
+	}
+	if (popup && IsWindow(popup))
+		DestroyWindow(popup);
+}
+
+void WebViewRuntime::Impl::RequestCloseInteractWindow(Session *session, bool close_after)
+{
+	if (!session || !session->popup_active || !session->popup_hwnd)
+		return;
+	ReleaseInputs(session, true);
+	session->interaction_wake_until = GetTickCount64() + kInteractionWakeHoldMs;
+	if (close_after && session->popup_hwnd && IsWindow(session->popup_hwnd))
+		SetTimer(session->popup_hwnd, kPopupCloseTimerId, kPopupCloseFallbackMs, nullptr);
+	SendSafeCompositionEnd(session, close_after);
+}
+
+void WebViewRuntime::Impl::CloseInteractWindow(Session *session)
+{
+	if (!session)
+		return;
+	session->interaction_wake_until = GetTickCount64() + kInteractionWakeHoldMs;
+	session->popup_active = false;
+	session->popup_ready = false;
+	ReleaseInputs(session, true);
+	HWND popup = session->popup_hwnd;
+	if (popup && IsWindow(popup))
+		KillTimer(popup, kPopupCloseTimerId);
+	session->popup_hwnd = nullptr;
+	session->popup_client_w = 0;
+	session->popup_client_h = 0;
+	RestoreHostSurface(session);
+	if (popup && IsWindow(popup))
+		DestroyWindow(popup);
+	session->last_backspace_tick = 0;
+	session->has_last_mouse_point = false;
+	session->interaction_wake_until = GetTickCount64() + kInteractionWakeHoldMs;
+	ArmWakeTimer(session);
+	EvaluateSleep(session);
 }
 
 WebViewRuntime &WebViewRuntime::Instance()
@@ -1250,6 +2209,11 @@ void WebViewRuntime::SetSize(uint64_t session_id, uint32_t width, uint32_t heigh
 			SetWindowPos(session->host_window, nullptr, -32000, -32000, static_cast<int>(width),
 				     static_cast<int>(height), SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
 		}
+		if (session->popup_active && session->popup_hwnd) {
+			// The popup keeps its own client size; OBS render stretches the captured popup to
+			// the configured source dimensions.
+			return;
+		}
 		if (session->controller) {
 			RECT bounds{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
 			session->controller->put_Bounds(bounds);
@@ -1337,6 +2301,149 @@ void WebViewRuntime::ReloadAll()
 			if (entry.second && entry.second->webview)
 				entry.second->webview->Reload();
 		}
+	});
+}
+
+void WebViewRuntime::SendMouseClick(uint64_t session_id, int32_t x, int32_t y, uint32_t modifiers, int32_t type,
+				    bool mouse_up, uint32_t click_count)
+{
+	impl_->PostTask([this, session_id, x, y, modifiers, type, mouse_up, click_count] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session || !session->composition)
+			return;
+		impl_->TouchInteraction(session);
+		PendingMouseEvent event{x, y, modifiers, type, mouse_up, click_count};
+		const uint64_t now = GetTickCount64();
+		if (!mouse_up && session->last_backspace_tick != 0 &&
+		    now - session->last_backspace_tick <= kBackspaceClickGuardMs) {
+			// WebView2 #5808/#5809: clicking immediately after deleting an IME composition
+			// with Backspace could race TSF state. Defer that click by a short grace period.
+			session->pending_mouse.push_back(event);
+			if (session->host_window)
+				SetTimer(session->host_window, kDeferredMouseTimerId, kDeferredMouseDelayMs, nullptr);
+			return;
+		}
+		if (!session->pending_mouse.empty()) {
+			session->pending_mouse.push_back(event);
+			return;
+		}
+		impl_->SendMouseClickNow(session, event);
+	});
+}
+
+void WebViewRuntime::SendMouseMove(uint64_t session_id, int32_t x, int32_t y, uint32_t modifiers, bool mouse_leave)
+{
+	impl_->PostTask([this, session_id, x, y, modifiers, mouse_leave] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session || !session->composition)
+			return;
+		impl_->TouchInteraction(session);
+		const POINT point = impl_->ToClientPoint(session, x, y);
+		const uint32_t keys = impl_->MouseVirtualKeys(session, modifiers, true);
+		const auto virtual_keys = static_cast<COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS>(keys);
+		if (mouse_leave) {
+			const POINT leave_point =
+				session->has_last_mouse_point ? session->last_mouse_point : point;
+			session->composition->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, virtual_keys, 0,
+							     leave_point);
+			return;
+		}
+		session->composition->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE, virtual_keys, 0, point);
+		session->last_mouse_point = point;
+		session->has_last_mouse_point = true;
+	});
+}
+
+void WebViewRuntime::SendMouseWheel(uint64_t session_id, int32_t x, int32_t y, uint32_t modifiers, int32_t x_delta,
+				    int32_t y_delta)
+{
+	impl_->PostTask([this, session_id, x, y, modifiers, x_delta, y_delta] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session || !session->composition)
+			return;
+		if (x_delta == 0 && y_delta == 0)
+			return;
+		impl_->TouchInteraction(session);
+		const POINT point = impl_->ToClientPoint(session, x, y);
+		const uint32_t keys = impl_->MouseVirtualKeys(session, modifiers, true);
+		const auto virtual_keys = static_cast<COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS>(keys);
+		if (y_delta != 0) {
+			session->composition->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL, virtual_keys,
+							     static_cast<UINT32>(y_delta), point);
+		}
+		if (x_delta != 0) {
+			session->composition->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL,
+							     virtual_keys, static_cast<UINT32>(x_delta), point);
+		}
+		session->last_mouse_point = point;
+		session->has_last_mouse_point = true;
+	});
+}
+
+void WebViewRuntime::SendKey(uint64_t session_id, const KeyInput &key, bool key_up)
+{
+	impl_->PostTask([this, session_id, key, key_up] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session || !session->webview)
+			return;
+		impl_->TouchInteraction(session);
+		const uint32_t vk = key.native_vkey & 0xFFu;
+		if (vk == 0x08)
+			session->last_backspace_tick = GetTickCount64();
+		if (!key_up) {
+			bool repeat = false;
+			for (const KeyInput &pressed : session->pressed_keys) {
+				if ((vk != 0 && (pressed.native_vkey & 0xFFu) == vk) ||
+				    (vk == 0 && !key.text.empty() && pressed.text == key.text)) {
+					repeat = true;
+					break;
+				}
+			}
+			if (!repeat)
+				session->pressed_keys.push_back(key);
+			impl_->DispatchKeyDown(session, key, repeat);
+			return;
+		}
+		KeyInput release = key;
+		for (auto it = session->pressed_keys.begin(); it != session->pressed_keys.end(); ++it) {
+			const bool match = vk != 0 && (((*it).native_vkey & 0xFFu) == vk);
+			const bool text_match = vk == 0 && !key.text.empty() && it->text == key.text;
+			const bool fallback = it + 1 == session->pressed_keys.end() && vk == 0 && key.text.empty();
+			if (match || text_match || fallback) {
+				release = *it;
+				session->pressed_keys.erase(it);
+				break;
+			}
+		}
+		impl_->DispatchKeyUp(session, release);
+	});
+}
+
+void WebViewRuntime::SendFocus(uint64_t session_id, bool focus)
+{
+	impl_->PostTask([this, session_id, focus] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session || !session->controller)
+			return;
+		if (focus) {
+			impl_->TouchInteraction(session);
+			session->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+		} else {
+			impl_->ReleaseInputs(session, true);
+		}
+	});
+}
+
+void WebViewRuntime::ToggleInteractWindow(uint64_t session_id)
+{
+	impl_->PostTask([this, session_id] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session)
+			return;
+		if (session->popup_active && session->popup_hwnd)
+			impl_->RequestCloseInteractWindow(session, true);
+		else
+			impl_->OpenInteractWindow(session);
 	});
 }
 

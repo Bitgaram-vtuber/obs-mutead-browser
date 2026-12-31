@@ -5,6 +5,7 @@
 #include "util.hpp"
 
 #include <d3d11_1.h>
+#include <dwmapi.h>
 #include <dxgi1_2.h>
 #include <inspectable.h>
 #include <wrl/client.h>
@@ -67,6 +68,29 @@ wgc::GraphicsCaptureItem CreateItemForWindow(HWND hwnd)
 	return item;
 }
 
+struct CropOrigin {
+	int x = 0;
+	int y = 0;
+};
+
+// WGC window capture returns the visible window bounds (DWM extended frame bounds),
+// including any title bar/non-client frame. When the requested output size is the client
+// area (for example the resizable Track B popup window), copy only the client sub-rectangle
+// so the shared texture keeps the exact size OBS expects.
+CropOrigin ComputeCropOrigin(HWND hwnd)
+{
+	CropOrigin crop;
+	POINT client_origin{0, 0};
+	if (!hwnd || !ClientToScreen(hwnd, &client_origin))
+		return crop;
+	RECT bounds{};
+	if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))))
+		GetWindowRect(hwnd, &bounds);
+	crop.x = std::max<int>(0, client_origin.x - bounds.left);
+	crop.y = std::max<int>(0, client_origin.y - bounds.top);
+	return crop;
+}
+
 } // namespace
 
 struct WgcCapture::Core {
@@ -89,6 +113,9 @@ struct WgcCapture::Core {
 	bool stopped = true;
 	int last_written = -1;
 	uint64_t last_copy_tick = 0;
+	HWND target_hwnd = nullptr;
+	int crop_x = 0;
+	int crop_y = 0;
 	Microsoft::WRL::ComPtr<ID3D11Device> device;
 	Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
 	Microsoft::WRL::ComPtr<ID3D10Multithread> multithread;
@@ -143,6 +170,9 @@ void WgcCapture::Core::ReleaseLocked()
 	drawing_slot.store(-1, std::memory_order_release);
 	width.store(0, std::memory_order_release);
 	height.store(0, std::memory_order_release);
+	target_hwnd = nullptr;
+	crop_x = 0;
+	crop_y = 0;
 	last_written = -1;
 	last_copy_tick = 0;
 }
@@ -201,7 +231,10 @@ void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sen
 	std::lock_guard<std::mutex> lock(mutex);
 	if (stopped || !context || !enabled.load(std::memory_order_relaxed))
 		return;
-	if (frame_w != width.load(std::memory_order_relaxed) || frame_h != height.load(std::memory_order_relaxed))
+	const uint32_t target_w = width.load(std::memory_order_relaxed);
+	const uint32_t target_h = height.load(std::memory_order_relaxed);
+	if (frame_w < static_cast<uint32_t>(crop_x) + target_w ||
+	    frame_h < static_cast<uint32_t>(crop_y) + target_h)
 		return;
 
 	// FPS limit: skip the GPU copy entirely (dirty-frame friendly).
@@ -237,7 +270,18 @@ void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sen
 	if (chosen < 0 || !slots[chosen])
 		return;
 
-	context->CopyResource(slots[chosen].Get(), source.get());
+	if (crop_x == 0 && crop_y == 0 && frame_w == target_w && frame_h == target_h) {
+		context->CopyResource(slots[chosen].Get(), source.get());
+	} else {
+		D3D11_BOX box{};
+		box.left = static_cast<UINT>(crop_x);
+		box.top = static_cast<UINT>(crop_y);
+		box.front = 0;
+		box.right = static_cast<UINT>(crop_x) + target_w;
+		box.bottom = static_cast<UINT>(crop_y) + target_h;
+		box.back = 1;
+		context->CopySubresourceRegion(slots[chosen].Get(), 0, 0, 0, 0, source.get(), 0, &box);
+	}
 	context->Flush();
 	last_written = chosen;
 	last_copy_tick = now;
@@ -308,6 +352,10 @@ bool WgcCapture::Core::Start(const std::shared_ptr<Core> &self, HWND hwnd, uint3
 		item = CreateItemForWindow(hwnd);
 		if (!item)
 			return false;
+		const CropOrigin crop = ComputeCropOrigin(hwnd);
+		target_hwnd = hwnd;
+		crop_x = crop.x;
+		crop_y = crop.y;
 		width.store(w, std::memory_order_release);
 		height.store(h, std::memory_order_release);
 
@@ -400,10 +448,13 @@ bool WgcCapture::Core::Resize(const std::shared_ptr<Core> &self, uint32_t w, uin
 			} catch (...) {
 			}
 		}
+		const CropOrigin crop = ComputeCropOrigin(target_hwnd);
 		pool = new_pool;
 		frame_token = new_token;
 		frame_handler_attached = true;
 		session = new_session;
+		crop_x = crop.x;
+		crop_y = crop.y;
 		for (uint32_t i = 0; i < kSlotCount; ++i) {
 			slots[i] = new_slots[i];
 			shared_handles[i].store(new_handles[i], std::memory_order_release);
