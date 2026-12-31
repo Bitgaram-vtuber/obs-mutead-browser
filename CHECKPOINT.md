@@ -1,8 +1,15 @@
 # MuteAd Progress Checkpoint
 
-- Status: IN_PROGRESS (M1–M6 implemented; CI run 4 green on OBS 33.1.0 SDK; switched to 33.0.3 SDK after real OBS 33.0.3 load test; run 5 pending)
+- Status: **DONE** (M1–M6 complete; CI green on OBS 33.0.3 SDK; artifact verified; OBS 33.0.3 load test passed)
 - Repository: `Bitgaram-vtuber/obs-mutead-browser` (private)
 - Last updated: 2026-12-31
+- Final build run: https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52873272307 (commit `f35d363`)
+- Artifact: `MuteAd-windows-x64.zip` (GitHub artifact id `18292500409`, 2,866,306 bytes), containing
+  `MuteAd-windows-x64.zip` (sha256 `1c30b338da4a07b0cab00e46cec8bce69750744d48395b03cad2afef87f9a2c9`)
+  with `obs-studio/plugins/mutead/mutead.dll` (3,417,600 bytes; sha256
+  `9cbf096abcab8830c10c8729c611546e829e2b2cc38f7f668a82b8dfa74f1060`), identical
+  `bin/64bit/mutead.dll`, `data/locale/en-US.ini`, `data/locale/ko-KR.ini`, `LICENSE`,
+  `README.md`, `THIRD_PARTY_NOTICES.md`.
 
 ## Milestones
 
@@ -23,10 +30,15 @@
 - [x] M6 (local part) — `CMakeLists.txt` (WebView2 NuGet fetch with SHA256, Cargo custom
       command, OBS SDK `find_package(libobs)`), docs (README ko/en, LICENSE 0BSD,
       THIRD_PARTY_NOTICES, ARCHITECTURE, TEST_PLAN), `.github/workflows/build-windows.yml`.
-- [ ] M6 (CI) — Push to GitHub, get GitHub Actions Windows build green, verify Rust tests +
-      `MuteAd-windows-x64.zip` artifact.
-- [ ] Real-machine verification on `DESKTOP-4LJB0EC` (Intel Iris Xe) per `TEST_PLAN.md` —
-      deferred: machine currently offline and lacks CMake/Ninja.
+- [x] M6 (CI) — GitHub Actions Windows build green on commit `f35d363`
+      (run https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52873272307):
+      Rust tests + cbindgen header check passed, OBS 33.0.3 SDK + plugin built, packaged, and
+      uploaded as `MuteAd-windows-x64.zip`; zip layout and DLL contents verified.
+- [x] Real-machine OBS load test on `DESKTOP-4LJB0EC` (Intel Iris Xe, Windows, WebView2
+      159.0.4402.78, installed OBS Studio 33.0.3): plugin built against the 33.0.3 SDK loads
+      via `OBS_PLUGINS_PATH` and logs WebView2 detection, source registration (ABI v1, Rust
+      engine init) and plugin load complete. Full interactive rendering/audio/sleep checklist
+      in `TEST_PLAN.md` remains for manual GUI verification.
 
 ## CI log
 
@@ -67,8 +79,14 @@
   against 33.0.3 also loads on 33.1.x since its API version is not higher. Docs updated
   (README ko/en install instructions for portable vs installed OBS + `OBS_PLUGINS_PATH`,
   ARCHITECTURE/TEST_PLAN version references). Run 5 pending.
+- Run 5 (`52873272307`, commit `f35d363`, https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52873272307):
+  - `Rust tests & FFI header check`: success.
+  - `Build OBS plugin (Windows x64)`: success (OBS 33.0.3 SDK built on runner; plugin built
+    and packaged). Artifact `MuteAd-windows-x64.zip` (2,866,306 bytes) verified: inner
+    `MuteAd-windows-x64.zip` lists the OBS 33 layout above; both DLL paths are identical.
 
 ## Next
 
-1. Watch the `Build Windows` workflow; on failure read logs, fix, commit, push, re-run.
-2. On green build: record build run URL below and set Status to DONE.
+1. Optional: push a `v*` tag (e.g. `v0.1.0`) to auto-publish a GitHub Release.
+2. Manual GUI verification of `TEST_PLAN.md` sections 2–8 on real hardware (rendering,
+   transparency, sleep modes, filters, audio mixer) — plugin load is already verified.
