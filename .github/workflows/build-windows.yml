@@ -81,7 +81,7 @@ jobs:
     needs: test
     runs-on: windows-2025
     permissions:
-      contents: write
+      contents: read
     defaults:
       run:
         shell: pwsh
@@ -203,7 +203,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "MuteAd install failed" }
           Get-ChildItem -Recurse staging | Select-Object FullName, Length | Format-Table -AutoSize
 
-      - name: Package MuteAd-windows-x64.zip
+      - name: Stage MuteAd-windows-x64 package folder
         run: |
           $ErrorActionPreference = "Stop"
           $pluginDir = "package\obs-studio\plugins\mutead"
@@ -221,54 +221,15 @@ jobs:
           Copy-Item "THIRD_PARTY_NOTICES.md" "$pluginDir\THIRD_PARTY_NOTICES.md" -Force
           Copy-Item "README.md" "$pluginDir\README.md" -Force
 
-          if (Test-Path "MuteAd-windows-x64.zip") { Remove-Item "MuteAd-windows-x64.zip" -Force }
-          Compress-Archive -Path "package\*" -DestinationPath "MuteAd-windows-x64.zip" -CompressionLevel Optimal
-          $zip = Get-Item "MuteAd-windows-x64.zip"
-          Write-Host "Created $($zip.Name) ($($zip.Length) bytes)"
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
-          try {
-            $archive.Entries | ForEach-Object { Write-Host $_.FullName }
-          } finally {
-            $archive.Dispose()
-          }
+          Get-ChildItem -Recurse package | Select-Object FullName, Length | Format-Table -AutoSize
 
-      - name: Upload MuteAd-windows-x64.zip artifact
+      # Upload the unpacked package folder directly: actions/upload-artifact zips it once,
+      # so downloading the artifact yields a single clean MuteAd-windows-x64.zip
+      # (obs-studio/plugins/mutead/... at the zip root, no nested double zip).
+      - name: Upload MuteAd-windows-x64 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MuteAd-windows-x64.zip
-          path: MuteAd-windows-x64.zip
+          name: MuteAd-windows-x64
+          path: package/
           if-no-files-found: error
           retention-days: 30
-
-      - name: Publish GitHub Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $tag = "${{ github.ref_name }}"
-          $notes = @"
-          MuteAd $tag for OBS Studio 33.x (Windows x64).
-
-          Requires Microsoft Edge WebView2 Evergreen Runtime (already installed on Windows 11 and most Windows 10 systems).
-
-          Portable OBS: extract ``MuteAd-windows-x64.zip`` into your OBS Studio folder so that ``obs-studio\plugins\mutead\mutead.dll`` and ``obs-studio\plugins\mutead\data\locale\*.ini`` exist.
-
-          Installed OBS: copy ``obs-studio\plugins\mutead`` to ``C:\ProgramData\obs-studio\plugins\mutead``, or extract it anywhere and set ``OBS_PLUGINS_PATH`` to the ``plugins`` folder containing ``mutead\mutead.dll``.
-
-          License: 0BSD. Third-party notices are included in THIRD_PARTY_NOTICES.md.
-          "@
-          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
-          [IO.File]::WriteAllText($notesPath, $notes)
-          $prevEap = $ErrorActionPreference
-          $ErrorActionPreference = "Continue"
-          gh release view $tag *> $null
-          $exists = ($LASTEXITCODE -eq 0)
-          $ErrorActionPreference = $prevEap
-          if ($exists) {
-            gh release upload $tag MuteAd-windows-x64.zip --clobber
-          } else {
-            gh release create $tag MuteAd-windows-x64.zip --title "MuteAd $tag" --notes-file $notesPath --verify-tag
-          }
-          if ($LASTEXITCODE -ne 0) { throw "Failed to publish release for $tag" }
