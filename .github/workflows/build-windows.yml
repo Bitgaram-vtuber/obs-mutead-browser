@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
-  OBS_VERSION: "33.1.0"
-  OBS_TARBALL_SHA256: "a61419aec0b26f0663819e89ffd3ccb52f6db38640e6fb9d02a74d95ef4b3543"
+  OBS_VERSION: "33.0.3"
+  OBS_TARBALL_SHA256: "b0eff217a972e1dd9951ce24d66595c723dde847461b16de07eb33d75ec34659"
   OBS_DEPS_VERSION: "2026-10-23"
   CBINDGEN_VERSION: "0.29.4"
   CARGO_TERM_COLOR: always
@@ -93,7 +93,7 @@ jobs:
         run: |
           $obsRoot = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "obs"
           Add-Content -Path $env:GITHUB_ENV -Value "OBS_DIR=$obsRoot" -Encoding utf8
-          Add-Content -Path $env:GITHUB_ENV -Value "OBS_SRC=$obsRoot\src\obs-studio-33.1.0" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "OBS_SRC=$obsRoot\src\obs-studio-$env:OBS_VERSION" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "OBS_BUILD=$obsRoot\build" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "OBS_PREFIX=$obsRoot\prefix" -Encoding utf8
 
@@ -107,7 +107,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ${{ github.workspace }}/../obs/src/obs-studio-33.1.0/.deps
+            ${{ github.workspace }}/../obs/src/obs-studio-${{ env.OBS_VERSION }}/.deps
             ${{ github.workspace }}/../obs/prefix
           key: obs-${{ env.OBS_VERSION }}-deps-${{ env.OBS_DEPS_VERSION }}-v1
 
@@ -236,7 +236,7 @@ jobs:
       - name: Upload MuteAd-windows-x64.zip artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MuteAd-windows-x64
+          name: MuteAd-windows-x64.zip
           path: MuteAd-windows-x64.zip
           if-no-files-found: error
           retention-days: 30
@@ -253,7 +253,9 @@ jobs:
 
           Requires Microsoft Edge WebView2 Evergreen Runtime (already installed on Windows 11 and most Windows 10 systems).
 
-          Extract ``MuteAd-windows-x64.zip`` into your OBS Studio portable folder so that ``obs-studio\plugins\mutead\mutead.dll`` and ``obs-studio\plugins\mutead\data\locale\*.ini`` exist.
+          Portable OBS: extract ``MuteAd-windows-x64.zip`` into your OBS Studio folder so that ``obs-studio\plugins\mutead\mutead.dll`` and ``obs-studio\plugins\mutead\data\locale\*.ini`` exist.
+
+          Installed OBS: copy ``obs-studio\plugins\mutead`` to ``C:\ProgramData\obs-studio\plugins\mutead``, or extract it anywhere and set ``OBS_PLUGINS_PATH`` to the ``plugins`` folder containing ``mutead\mutead.dll``.
 
           License: 0BSD. Third-party notices are included in THIRD_PARTY_NOTICES.md.
           "@

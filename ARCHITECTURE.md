@@ -181,7 +181,8 @@ then the capture object is released.
 - Module output is `mutead.dll` (`PREFIX ""`). Install rules place it in `bin/64bit` and
   locales in `data/locale`.
 - GitHub Actions (`.github/workflows/build-windows.yml`) runs Rust tests and the cbindgen
-  header check, builds `libobs` + `obs-frontend-api` from OBS Studio 33.1.0 (deps cached),
+  header check, builds `libobs` + `obs-frontend-api` from OBS Studio 33.0.3 (deps cached; 33.0.3 is the minimum API target so the
+  module loads on both OBS 33.0.x and 33.1.x),
   builds MuteAd, and packages `MuteAd-windows-x64.zip` for OBS 33's portable plugin layout:
 
 ```

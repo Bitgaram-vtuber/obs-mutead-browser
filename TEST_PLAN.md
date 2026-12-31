@@ -10,7 +10,7 @@ Core i5-1340P with 16 GB RAM and Intel Iris Xe graphics, OBS Studio 33.x in port
 |---|---|---|
 | A1 | `cargo test --workspace --locked` | All `mutead-filter-core` and `mutead-filter-ffi` tests pass. |
 | A2 | cbindgen header freshness | Generated header equals `crates/mutead-filter-ffi/include/mutead_filter.h`. |
-| A3 | OBS SDK configure/build/install (33.1.0) | `libobs` and `obs-frontend-api` build; Development component installs. |
+| A3 | OBS SDK configure/build/install (33.0.3) | `libobs` and `obs-frontend-api` build; Development component installs. |
 | A4 | MuteAd configure/build | `mutead.dll` is produced with the Rust staticlib linked. |
 | A5 | Artifact packaging | `MuteAd-windows-x64.zip` contains `obs-studio/plugins/mutead/mutead.dll`, `bin/64bit/mutead.dll`, `data/locale/en-US.ini`, `data/locale/ko-KR.ini`. |
 | A6 | Source audit | `grep -ri "List-KR"` returns no matches in code/docs (except this exclusion note); no `unsafe` in `mutead-filter-core`; no GPL headers copied from OBS sources. |

@@ -33,7 +33,7 @@ MuteAd는 OBS Studio 33.x용 Windows x64 네이티브 **브라우저 소스 플�
 ### 요구 사항
 
 - Windows 10 22H2 / Windows 11 x64
-- OBS Studio **33.x** (64비트, portable 권장)
+- OBS Studio **33.x** (64비트; 33.0.x·33.1.x 모두 지원)
 - Microsoft Edge **WebView2 Evergreen Runtime** (Windows 11 및 최신 Windows 10에는 기본 설치됨;
   미설치 시 [공식 페이지](https://developer.microsoft.com/microsoft-edge/webview2/)에서 설치)
 - 빌드 시: Visual Studio 2022 C++ 빌드 도구, CMake 3.28+, Rust stable(`x86_64-pc-windows-msvc`),
@@ -41,15 +41,23 @@ MuteAd는 OBS Studio 33.x용 Windows x64 네이티브 **브라우저 소스 플�
 
 ### 설치
 
+`MuteAd-windows-x64.zip`은 OBS 33의 서드파티 플러그인 레이아웃
+(`obs-studio\plugins\mutead\mutead.dll` + `data\`)으로 패키징되어 있습니다. OBS 33.0.3 API로
+빌드되므로 33.0.x와 33.1.x 모두에서 로드됩니다(OBS는 플러그인의 패치 버전을 무시하고 더 높은
+major.minor만 거부합니다).
+
 1. GitHub Releases에서 `MuteAd-windows-x64.zip`을 내려받습니다.
-2. OBS Studio portable 폴더 구조에 맞게 압축을 풉니다.
+2. 사용 환경에 맞게 설치합니다.
+
+**포터블 OBS** — `obs-studio\plugins\mutead\`가 `obs64.exe` 기준 `..\..\plugins\mutead\`에
+오도록 `obs-studio` 폴더에 압축을 풉니다.
 
 ```
 obs-studio\
 ├── bin\64bit\obs64.exe
 └── plugins\
     └── mutead\
-        ├── mutead.dll              ← OBS 33 portable 로더가 읽는 위치
+        ├── mutead.dll              ← OBS 33 로더가 읽는 위치
         ├── bin\64bit\mutead.dll    ← 고전 레이아웃(동일 바이너리)
         ├── data\locale\en-US.ini
         ├── data\locale\ko-KR.ini
@@ -58,14 +66,21 @@ obs-studio\
         └── README.md
 ```
 
+**설치형 OBS(비포터블)** — OBS 33은 `C:\ProgramData\obs-studio\plugins\<Plugin>\`에서 서드파티
+플러그인을 찾습니다. zip 안의 `obs-studio\plugins\mutead` 폴더를
+`C:\ProgramData\obs-studio\plugins\mutead`로 복사합니다(관리자 권한 필요). 또는 zip을 임의의
+폴더에 풀고 `OBS_PLUGINS_PATH` 환경 변수를 `mutead\mutead.dll`이 들어 있는 `plugins` 폴더로
+지정하면 Program Files/ProgramData를 건드리지 않고 로드됩니다(예: `C:\MuteAd\plugins\mutead\mutead.dll`
+이 되도록 풀었다면 `setx OBS_PLUGINS_PATH C:\MuteAd\plugins`).
+
 3. OBS를 시작하고 소스 추가 → **MuteAd 브라우저 (광고 차단)** (영문 UI: **MuteAd Browser (Ad-Block)**)을
    선택합니다.
 4. 필요 시 소스 속성에서 URL·크기·FPS·투명 배경·절전 모드·필터 설정을 조정합니다.
 
 > 고전 OBS 플러그인 레이아웃(`obs-studio\obs-plugins\64bit\mutead.dll` +
-> `obs-studio\data\obs-plugins\mutead\data`)을 사용하는 환경에서는 `mutead.dll`을
-> `obs-studio\obs-plugins\64bit\`에, `data\locale\*.ini`를 `obs-studio\data\obs-plugins\mutead\data\locale\`
-> 에 복사해 사용할 수 있습니다.
+> `obs-studio\data\obs-plugins\mutead\data`)을 사용하는 환경에서도 `bin\64bit\mutead.dll`을
+> `obs-plugins\64bit\`에, `data\locale\*.ini`를 `data\obs-plugins\mutead\data\locale\`에 복사해
+> 동작합니다.
 
 ### 사용 팁
 
@@ -86,7 +101,7 @@ obs-studio\
 # Rust 단위 테스트 + FFI 헤더 검사
 cargo test --workspace --locked
 
-# OBS Studio 33.1.0 소스에서 libobs / obs-frontend-api SDK 준비 (CI와 동일)
+# OBS Studio 33.0.3 소스에서 libobs / obs-frontend-api SDK 준비 (CI와 동일)
 #   <obs-src> 에서:
 #   cmake -S <obs-src> -B <obs-build> -G "Visual Studio 17 2022" -A x64 ^
 #     -DOBS_CMAKE_VERSION:STRING=3.0.0 -DENABLE_CORE_MODULES=OFF -DENABLE_PLUGINS=OFF ^
@@ -149,7 +164,7 @@ Licensed under **0BSD**.
 ### Requirements
 
 - Windows 10 22H2 or Windows 11, x64
-- OBS Studio **33.x** (64-bit, portable recommended)
+- OBS Studio **33.x** (64-bit; 33.0.x and 33.1.x are supported)
 - Microsoft Edge **WebView2 Evergreen Runtime** (preinstalled on Windows 11 and current
   Windows 10; otherwise install from
   [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/))
@@ -158,8 +173,16 @@ Licensed under **0BSD**.
 
 ### Install
 
+`MuteAd-windows-x64.zip` is packaged in OBS 33's third-party plugin layout
+(`obs-studio\plugins\mutead\mutead.dll` + `data\`). It is built against the OBS 33.0.3 API,
+so it loads on both 33.0.x and 33.1.x (OBS ignores the plugin's patch version and only
+rejects a higher major.minor).
+
 1. Download `MuteAd-windows-x64.zip` from GitHub Releases.
-2. Extract it into your OBS Studio portable folder:
+2. Install it for your OBS setup.
+
+**Portable OBS** — extract into the `obs-studio` folder so that
+`obs-studio\plugins\mutead\` sits at `..\..\plugins\mutead\` relative to `obs64.exe`:
 
 ```
 obs-studio\
@@ -175,15 +198,23 @@ obs-studio\
         └── README.md
 ```
 
+**Installed (non-portable) OBS** — OBS 33 looks for third-party plugins in
+`C:\ProgramData\obs-studio\plugins\<Plugin>\`. Copy the zip's
+`obs-studio\plugins\mutead` folder to `C:\ProgramData\obs-studio\plugins\mutead` (requires
+administrator rights). Alternatively extract the zip anywhere and point the
+`OBS_PLUGINS_PATH` environment variable at the `plugins` folder that contains
+`mutead\mutead.dll` (for example, if it is `C:\MuteAd\plugins\mutead\mutead.dll`, run
+`setx OBS_PLUGINS_PATH C:\MuteAd\plugins`); this avoids touching Program Files/ProgramData.
+
 3. Start OBS, add a source, and pick **MuteAd Browser (Ad-Block)** (Korean UI:
    **MuteAd 브라우저 (광고 차단)**).
 4. Adjust URL, size, FPS, transparency, sleep mode and filter settings in the source
    properties as needed.
 
-> On installations that use the legacy plugin layout
-> (`obs-studio\obs-plugins\64bit\mutead.dll` + `obs-studio\data\obs-plugins\mutead\data`),
-> copy `mutead.dll` to `obs-studio\obs-plugins\64bit\` and `data\locale\*.ini` to
-> `obs-studio\data\obs-plugins\mutead\data\locale\`.
+> Installations that use the legacy plugin layout
+> (`obs-studio\obs-plugins\64bit\mutead.dll` + `obs-studio\data\obs-plugins\mutead\data`)
+> can copy `bin\64bit\mutead.dll` to `obs-plugins\64bit\` and `data\locale\*.ini` to
+> `data\obs-plugins\mutead\data\locale\` instead.
 
 ### Notes
 

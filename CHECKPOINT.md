@@ -1,8 +1,8 @@
 # MuteAd Progress Checkpoint
 
-- Status: IN_PROGRESS (M1–M6 implemented, pushed; CI run 3: Rust tests green, OBS configure fixed, run 4 pending)
+- Status: IN_PROGRESS (M1–M6 implemented; CI run 4 green on OBS 33.1.0 SDK; switched to 33.0.3 SDK after real OBS 33.0.3 load test; run 5 pending)
 - Repository: `Bitgaram-vtuber/obs-mutead-browser` (private)
-- Last updated: 2026-12-30
+- Last updated: 2026-12-31
 
 ## Milestones
 
@@ -47,7 +47,26 @@
   - `Rust tests & FFI header check`: success (tests + cbindgen header in sync).
   - `Build OBS plugin`: failed at OBS configure — `-G "Visual Studio 17 2022"` not found on the
     runner image. Removed the hardcoded generator so CMake picks the latest installed Visual
-    Studio; run 4 pending.
+    Studio.
+- Run 4 (`52869139413`, commit `d54bd42`, https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/52869139413):
+  - `Rust tests & FFI header check`: success.
+  - `Build OBS plugin (Windows x64)`: success. Artifact `MuteAd-windows-x64` (2,865,657 bytes)
+    contains `MuteAd-windows-x64.zip` (sha256 `e56dfd4871ff0ed42150851eb02d3843dd3fb06d6b006e191d07508936821eec`)
+    with `obs-studio/plugins/mutead/mutead.dll` (3,417,600 bytes), `bin/64bit/mutead.dll`,
+    `data/locale/en-US.ini`, `data/locale/ko-KR.ini`, `LICENSE`, `README.md`,
+    `THIRD_PARTY_NOTICES.md`.
+- Real-machine OBS load test (installed OBS Studio 33.0.3 at `C:\Program Files\obs-studio`,
+  WebView2 Runtime 159.0.4402.78): the run-4 binary built against the OBS 33.1.0 SDK was
+  rejected by OBS 33.0.3 with `Module '...mutead.dll' compiled with newer libobs 33.1`
+  (OBS masks the patch version and rejects only a higher major.minor). Switched the CI SDK
+  target to OBS Studio **33.0.3** (tarball sha256
+  `b0eff217a972e1dd9951ce24d66595c723dde847461b16de07eb33d75ec34659`; same deps
+  `2026-10-23`), rebuilt locally against the 33.0.3 SDK, and verified side-loading via
+  `OBS_PLUGINS_PATH` in OBS 33.0.3: log shows `[MuteAd] ... WebView2 Runtime 159.0.4402.78`,
+  source registration ABI v1 + Rust engine init, and plugin load complete. The module built
+  against 33.0.3 also loads on 33.1.x since its API version is not higher. Docs updated
+  (README ko/en install instructions for portable vs installed OBS + `OBS_PLUGINS_PATH`,
+  ARCHITECTURE/TEST_PLAN version references). Run 5 pending.
 
 ## Next
 
