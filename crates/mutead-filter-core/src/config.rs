@@ -36,6 +36,8 @@ pub struct FilterConfig {
     pub block_ads: bool,
     /// Selected `filterslists-KO` variant (mutually exclusive).
     pub variant: ListVariant,
+    /// Enable the selected `filterslists-KO` variant.
+    pub variant_enabled: bool,
     /// Enable EasyList.
     pub easylist: bool,
     /// Enable EasyPrivacy.
@@ -59,6 +61,7 @@ impl Default for FilterConfig {
         Self {
             block_ads: true,
             variant: ListVariant::Unified,
+            variant_enabled: true,
             easylist: true,
             easyprivacy: true,
             badware: false,

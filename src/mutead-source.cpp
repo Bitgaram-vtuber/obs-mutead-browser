@@ -48,6 +48,9 @@ constexpr const char *kKeyInteractOpen = "mutead_interact_open";
 constexpr const char *kKeyOpenSettings = "mutead_open_settings";
 constexpr const char *kKeyStatsInfo = "mutead_stats_info";
 constexpr const char *kKeyLastUpdateInfo = "mutead_filter_last_update";
+constexpr const char *kKeyCurrentUrlInfo = "mutead_current_url";
+constexpr const char *kKeySaveCurrentUrl = "mutead_save_current_url";
+constexpr const char *kKeyInternalVolume = "internal_volume";
 
 // Holds the WGC capture object handed over by the WebView2 UI thread. Shared with the
 // callback so a late callback can never touch freed source memory.
@@ -74,6 +77,7 @@ struct MuteAdSource {
 	bool block_ads = true;
 	SleepMode sleep_mode = SleepMode::Auto;
 	bool isolated_audio = false;
+	int internal_volume = 100;
 	std::string audio_profile;
 	bool stream_active = true;
 	bool stream_showing = true;
@@ -155,6 +159,16 @@ void SetInfoDescriptions(obs_properties_t *props, MuteAdSource *data)
 		obs_property_set_description(info, StatsText(data).c_str());
 	if (obs_property_t *info = obs_properties_get(props, kKeyLastUpdateInfo))
 		obs_property_set_description(info, FilterService::Instance().LastUpdateSummary().c_str());
+	if (obs_property_t *info = obs_properties_get(props, kKeyCurrentUrlInfo)) {
+		std::string current;
+		if (data && data->shared)
+			current = data->shared->GetCurrentUrl();
+		if (current.empty() && data) {
+			std::lock_guard<std::mutex> lock(data->settings_m);
+			current = data->url;
+		}
+		obs_property_set_description(info, current.c_str());
+	}
 }
 
 void UpdateVisibility(MuteAdSource *data)
@@ -194,6 +208,8 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 	const bool block_ads = obs_data_get_bool(settings, kKeyBlockAds);
 	const SleepMode sleep_mode = ParseSleepMode(obs_data_get_string(settings, kKeySleepMode));
 	const bool isolated_audio = obs_data_get_bool(settings, kKeyIsolatedAudio);
+	const int internal_volume =
+		std::clamp<int>(static_cast<int>(obs_data_get_int(settings, kKeyInternalVolume)), 0, 100);
 	const std::string raw_profile = SanitizeProfileId(obs_data_get_string(settings, kKeyAudioProfile));
 	std::string audio_profile = raw_profile;
 
@@ -220,6 +236,7 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		data->block_ads = block_ads;
 		data->sleep_mode = sleep_mode;
 		data->isolated_audio = isolated_audio;
+		data->internal_volume = internal_volume;
 		data->audio_profile = audio_profile;
 	}
 	if (raw_profile.empty() && settings)
@@ -254,6 +271,7 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		runtime.SetTransparent(id, transparent);
 		runtime.SetBlockAds(id, block_ads);
 		runtime.SetSleepMode(id, sleep_mode);
+		runtime.SetInternalVolume(id, internal_volume);
 		if (!css.empty())
 			runtime.SetCustomCss(id, css);
 	} else if (isolated_changed) {
@@ -261,17 +279,26 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		// re-apply every setting to the fresh session afterwards.
 		const uint64_t id = data->session_id;
 		runtime.SetIsolatedAudio(id, isolated_audio, audio_profile);
-		if (url_changed)
-			runtime.SetUrl(id, url);
+		if (url_changed) {
+			if (data->shared && data->shared->GetCurrentUrl() == url)
+				runtime.SetDesiredUrl(id, url);
+			else
+				runtime.SetUrl(id, url);
+		}
 		runtime.SetSize(id, width, height);
 		runtime.SetFpsLimit(id, fps);
 		runtime.SetCustomCss(id, css);
 		runtime.SetTransparent(id, transparent);
 		runtime.SetBlockAds(id, block_ads);
 		runtime.SetSleepMode(id, sleep_mode);
+		runtime.SetInternalVolume(id, internal_volume);
 	} else {
-		if (url_changed)
-			runtime.SetUrl(data->session_id, url);
+		if (url_changed) {
+			if (data->shared && data->shared->GetCurrentUrl() == url)
+				runtime.SetDesiredUrl(data->session_id, url);
+			else
+				runtime.SetUrl(data->session_id, url);
+		}
 		if (size_changed)
 			runtime.SetSize(data->session_id, width, height);
 		if (fps_changed)
@@ -281,6 +308,7 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		runtime.SetTransparent(data->session_id, transparent);
 		runtime.SetBlockAds(data->session_id, block_ads);
 		runtime.SetSleepMode(data->session_id, sleep_mode);
+		runtime.SetInternalVolume(data->session_id, internal_volume);
 	}
 }
 
@@ -812,6 +840,36 @@ bool OnReloadClicked(obs_properties_t *props, obs_property_t *property, void *pt
 	return false;
 }
 
+bool OnSaveCurrentUrlClicked(obs_properties_t *props, obs_property_t *property, void *ptr)
+{
+	(void)property;
+	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
+	if (!data || !data->source)
+		return false;
+	std::string current;
+	if (data->shared)
+		current = data->shared->GetCurrentUrl();
+	if (current.empty()) {
+		std::lock_guard<std::mutex> lock(data->settings_m);
+		current = data->url;
+	}
+	current = TrimCopy(current);
+	if (current.empty())
+		return false;
+	obs_data_t *settings = obs_source_get_settings(data->source);
+	if (!settings)
+		return false;
+	obs_data_set_string(settings, kKeyUrl, current.c_str());
+	obs_source_update(data->source, settings);
+	obs_data_release(settings);
+	if (props) {
+		if (obs_property_t *info = obs_properties_get(props, kKeyCurrentUrlInfo))
+			obs_property_set_description(info, current.c_str());
+	}
+	Log(LOG_INFO, "MuteAd: 현재 주소를 소스 URL로 저장했습니다");
+	return true;
+}
+
 bool OnInteractOpenClicked(obs_properties_t *props, obs_property_t *property, void *ptr)
 {
 	(void)props;
@@ -842,6 +900,7 @@ void SourceGetDefaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, kKeyBlockAds, true);
 	obs_data_set_default_string(settings, kKeySleepMode, "auto");
 	obs_data_set_default_bool(settings, kKeyIsolatedAudio, false);
+	obs_data_set_default_int(settings, kKeyInternalVolume, 100);
 	obs_data_set_default_string(settings, kKeyAudioProfile, NewProfileId().c_str());
 }
 
@@ -852,6 +911,11 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 	obs_properties_t *props = obs_properties_create();
 
 	obs_properties_add_text(props, kKeyUrl, obs_module_text("MuteAdSource.Url"), OBS_TEXT_DEFAULT);
+	obs_property_t *current_url = obs_properties_add_text(
+		props, kKeyCurrentUrlInfo, obs_module_text("MuteAdSource.CurrentUrl"), OBS_TEXT_INFO);
+	obs_property_text_set_info_type(current_url, OBS_TEXT_INFO_NORMAL);
+	obs_properties_add_button2(props, kKeySaveCurrentUrl, obs_module_text("MuteAdSource.SaveCurrentUrl"),
+				   OnSaveCurrentUrlClicked, data);
 	obs_properties_add_int(props, kKeyWidth, obs_module_text("MuteAdSource.Width"), kMinWidth, kMaxWidth, 1);
 	obs_properties_add_int(props, kKeyHeight, obs_module_text("MuteAdSource.Height"), kMinHeight, kMaxHeight, 1);
 	obs_properties_add_int(props, kKeyFps, obs_module_text("MuteAdSource.Fps"), kMinFps, kMaxFps, 1);
@@ -860,6 +924,8 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 	obs_properties_add_bool(props, kKeyBlockAds, obs_module_text("MuteAdSource.BlockAds"));
 	// Optional isolated audio (single checkbox): own WebView2 environment/Audio Service PID.
 	obs_properties_add_bool(props, kKeyIsolatedAudio, obs_module_text("MuteAdSource.IsolatedAudio"));
+	obs_properties_add_int_slider(props, kKeyInternalVolume, obs_module_text("MuteAdSource.InternalVolume"), 0, 100,
+				      1);
 
 	obs_property_t *sleep = obs_properties_add_list(props, kKeySleepMode, obs_module_text("MuteAdSource.SleepMode"),
 							OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);

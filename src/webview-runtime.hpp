@@ -15,6 +15,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace mutead {
@@ -87,6 +88,21 @@ struct SessionShared {
 	std::atomic<bool> suspended{false};
 	std::atomic<bool> capture_active{true};
 	std::atomic<uint32_t> recoveries{0};
+
+	// Last real page URL reported by WebView2 SourceChanged/HistoryChanged (SPA-safe).
+	// Read by the OBS source properties on the main thread.
+	void SetCurrentUrl(const std::string &url)
+	{
+		std::lock_guard<std::mutex> lock(current_url_m);
+		current_url = url;
+	}
+	std::string GetCurrentUrl() const
+	{
+		std::lock_guard<std::mutex> lock(current_url_m);
+		return current_url;
+	}
+	mutable std::mutex current_url_m;
+	std::string current_url;
 };
 
 class WebViewRuntime {
@@ -119,6 +135,8 @@ public:
 	void DestroySession(uint64_t session_id);
 
 	void SetUrl(uint64_t session_id, const std::string &url);
+	// Updates desired URL without navigating (used when saving the current page URL).
+	void SetDesiredUrl(uint64_t session_id, const std::string &url);
 	void Reload(uint64_t session_id);
 	void SetSize(uint64_t session_id, uint32_t width, uint32_t height);
 	void SetFpsLimit(uint64_t session_id, uint32_t fps_limit);
@@ -130,6 +148,8 @@ public:
 	void SetTransparent(uint64_t session_id, bool transparent);
 	void SetBlockAds(uint64_t session_id, bool block_ads);
 	void SetCustomCss(uint64_t session_id, const std::string &custom_css);
+	// Multiplies page media volumes by percent/100 (0 disabled, 100 default = no change).
+	void SetInternalVolume(uint64_t session_id, int volume_percent);
 	// Switches the source between the shared environment and an isolated audio environment.
 	// Recreates the WebView2 controller on the new environment when the mode changes.
 	void SetIsolatedAudio(uint64_t session_id, bool isolated, const std::string &audio_profile);

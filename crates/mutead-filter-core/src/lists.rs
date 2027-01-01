@@ -76,7 +76,10 @@ pub fn variant_list(variant: ListVariant) -> &'static BuiltinList {
 
 /// Built-in list keys enabled by the configuration (variant is mutually exclusive).
 pub fn selected_builtin_keys(config: &FilterConfig) -> Vec<&'static str> {
-    let mut keys = vec![variant_key(config.variant)];
+    let mut keys = Vec::new();
+    if config.variant_enabled {
+        keys.push(variant_key(config.variant));
+    }
     if config.easylist {
         keys.push("easylist");
     }
@@ -91,7 +94,10 @@ pub fn selected_builtin_keys(config: &FilterConfig) -> Vec<&'static str> {
 
 /// All keys that the downloader should refresh for a configuration.
 pub fn keys_to_refresh(config: &FilterConfig) -> Vec<String> {
-    let mut keys: Vec<String> = vec![variant_key(config.variant).to_string()];
+    let mut keys: Vec<String> = Vec::new();
+    if config.variant_enabled {
+        keys.push(variant_key(config.variant).to_string());
+    }
     if config.easylist {
         keys.push("easylist".to_string());
     }

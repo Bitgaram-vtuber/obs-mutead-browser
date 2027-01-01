@@ -377,6 +377,8 @@ enum class EventKind : uint8_t {
 	WebMessageReceived,
 	NavigationStarting,
 	NavigationCompleted,
+	SourceChanged,
+	HistoryChanged,
 	DOMContentLoaded,
 	IsDocumentPlayingAudioChanged,
 };
@@ -437,6 +439,12 @@ struct Session {
 	bool pending_initial_navigation = false;
 	bool pending_navigation_reload = false;
 	bool scriptlet_exec_check_sent = false;
+
+	// Internal page media volume multiplier (0..100%). Registered as a document-created
+	// userscript that multiplies HTMLMediaElement volume without reloading the page.
+	int internal_volume = 100;
+	std::wstring volume_script_id;
+	uint64_t volume_seq = 0;
 
 	// Desired/current state.
 	std::string desired_url;
@@ -858,6 +866,8 @@ struct WebViewRuntime::Impl {
 	void OnAudioPlayingChanged(uint64_t id);
 	void OnNavigationStarting(uint64_t id, ICoreWebView2NavigationStartingEventArgs *args);
 	void OnNavigationCompleted(uint64_t id, ICoreWebView2NavigationCompletedEventArgs *args);
+	void OnSourceChanged(uint64_t id);
+	void ApplyVolumeScript(Session *session);
 	void InjectPageCss(uint64_t id, bool force = false);
 	void UpdateScriptletForUrl(Session *session, const std::string &url, bool force = false);
 	void RemoveScriptletScript(Session *session);
@@ -1315,6 +1325,8 @@ void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t
 	session->height = std::max<uint32_t>(16, height);
 	session->fps_limit = fps_limit == 0 ? 60 : fps_limit;
 	session->desired_url = url;
+	if (session->shared)
+		session->shared->SetCurrentUrl(url);
 	session->custom_css.clear();
 	session->stream_visible = true;
 	session->isolated_audio = isolated_audio;
@@ -1437,6 +1449,8 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	session.suspending = false;
 	RemoveScriptletScript(&session);
 	++session.scriptlet_seq;
+	session.volume_script_id.clear();
+	++session.volume_seq;
 	RemoveEventHandlers(&session);
 	if (session.composition)
 		session.composition->put_RootVisualTarget(nullptr);
@@ -1650,6 +1664,7 @@ void WebViewRuntime::Impl::OnControllerCreated(uint64_t id, HRESULT result,
 	// Register the page's scriptlets BEFORE the first Navigate and wait for WebView2's
 	// AddScriptToExecuteOnDocumentCreated completion (with a short timeout fallback) so the
 	// scriptlet always runs before any page script on the initial document.
+	ApplyVolumeScript(session);
 	const std::string initial_script = FilterService::Instance().PageScriptForUrl(session->desired_url);
 	if (initial_script.empty()) {
 		UpdateScriptletForUrl(session, session->desired_url, true);
@@ -1696,6 +1711,8 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 	session->scriptlet_url.clear();
 	session->scriptlet_script.clear();
 	session->scriptlet_script_id.clear();
+	session->volume_script_id.clear();
+	++session->volume_seq;
 	session->pending_initial_navigation = false;
 	session->pending_navigation_reload = false;
 	session->scriptlet_exec_check_sent = false;
@@ -1880,6 +1897,30 @@ void WebViewRuntime::Impl::RegisterEventHandlers(Session *session)
 			    &token)))
 			remember(EventKind::NavigationCompleted, token);
 	}
+	{
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview->add_SourceChanged(
+			    Callback<ICoreWebView2SourceChangedEventHandler>(
+				    [this, id](ICoreWebView2 *, ICoreWebView2SourceChangedEventArgs *) -> HRESULT {
+					    OnSourceChanged(id);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::SourceChanged, token);
+	}
+	{
+		EventRegistrationToken token{};
+		if (SUCCEEDED(webview->add_HistoryChanged(
+			    Callback<ICoreWebView2HistoryChangedEventHandler>(
+				    [this, id](ICoreWebView2 *, IUnknown *) -> HRESULT {
+					    OnSourceChanged(id);
+					    return S_OK;
+				    })
+				    .Get(),
+			    &token)))
+			remember(EventKind::HistoryChanged, token);
+	}
 
 	ComPtr<ICoreWebView2_2> webview2;
 	if (SUCCEEDED(webview->QueryInterface(IID_PPV_ARGS(webview2.GetAddressOf()))) && webview2) {
@@ -1959,6 +2000,14 @@ void WebViewRuntime::Impl::RemoveEventHandlers(Session *session)
 		case EventKind::NavigationCompleted:
 			if (session->webview)
 				session->webview->remove_NavigationCompleted(token);
+			break;
+		case EventKind::SourceChanged:
+			if (session->webview)
+				session->webview->remove_SourceChanged(token);
+			break;
+		case EventKind::HistoryChanged:
+			if (session->webview)
+				session->webview->remove_HistoryChanged(token);
 			break;
 		case EventKind::DOMContentLoaded:
 			if (session->webview2)
@@ -2402,6 +2451,8 @@ void WebViewRuntime::Impl::OnNavigationStarting(uint64_t id, ICoreWebView2Naviga
 		session->current_url = WideToUtf8(uri.value);
 	else
 		session->current_url.clear();
+	if (session->shared)
+		session->shared->SetCurrentUrl(session->current_url);
 	session->shared->page_loaded.store(false);
 	session->shared->ws_connections.store(0);
 	session->shared->es_connections.store(0);
@@ -2427,10 +2478,122 @@ void WebViewRuntime::Impl::OnNavigationCompleted(uint64_t id, ICoreWebView2Navig
 	session->shared->page_loaded.store(success != FALSE);
 	if (success)
 		ResetRecovery(session);
+	if (session->shared)
+		session->shared->SetCurrentUrl(session->current_url);
 	UpdateScriptletForUrl(session, session->current_url);
 	InjectPageCss(id);
 	VerifyScriptletExecution(session);
 	EvaluateSleep(session);
+}
+
+void WebViewRuntime::Impl::OnSourceChanged(uint64_t id)
+{
+	Session *session = FindSession(id);
+	if (!session || !session->webview)
+		return;
+	CoTaskString uri;
+	if (SUCCEEDED(session->webview->get_Source(&uri.value)) && uri.value) {
+		session->current_url = WideToUtf8(uri.value);
+		if (session->shared)
+			session->shared->SetCurrentUrl(session->current_url);
+	}
+}
+
+void WebViewRuntime::Impl::ApplyVolumeScript(Session *session)
+{
+	if (!session || !session->webview)
+		return;
+	const int percent = std::max(0, std::min(100, session->internal_volume));
+	char factor[32];
+	snprintf(factor, sizeof(factor), "%.4f", static_cast<double>(percent) / 100.0);
+	std::wstring script = L"(function(){window.__muteadVolume = ";
+	script += Utf8ToWide(std::string(factor));
+	script += LR"(;
+if (!window.__muteadVolumeHookInstalled) {
+  try { Object.defineProperty(window, '__muteadVolumeHookInstalled', { value: true, enumerable: false, configurable: false, writable: false }); } catch (e) { try { window.__muteadVolumeHookInstalled = true; } catch (e2) {} }
+  var desc = null;
+  try { desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume'); } catch (e) {}
+  var baseVolumes = new WeakMap();
+  function currentFactor() { var f = window.__muteadVolume; return (typeof f === 'number' && isFinite(f)) ? Math.max(0, Math.min(1, f)) : 1; }
+  function applyElement(el) {
+    try {
+      var base = baseVolumes.has(el) ? baseVolumes.get(el) : 1;
+      var value = Math.max(0, Math.min(1, base * currentFactor()));
+      if (desc && desc.set) { desc.set.call(el, value); } else { el.volume = value; }
+    } catch (e) {}
+  }
+  if (desc && desc.get && desc.set) {
+    try {
+      Object.defineProperty(HTMLMediaElement.prototype, 'volume', {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: function () { try { return baseVolumes.has(this) ? baseVolumes.get(this) : desc.get.call(this); } catch (e) { return 1; } },
+        set: function (v) {
+          try {
+            var n = Number(v);
+            if (!isFinite(n)) { return; }
+            n = Math.max(0, Math.min(1, n));
+            baseVolumes.set(this, n);
+            desc.set.call(this, Math.max(0, Math.min(1, n * currentFactor())));
+          } catch (e) {}
+        }
+      });
+    } catch (e) {}
+  }
+  window.__muteadApplyVolume = function () {
+    try {
+      var list = document.querySelectorAll('video,audio');
+      for (var i = 0; i < list.length; i++) { applyElement(list[i]); }
+    } catch (e) {}
+  };
+  try {
+    var observer = new MutationObserver(function (mutations) {
+      for (var m = 0; m < mutations.length; m++) {
+        var added = mutations[m].addedNodes || [];
+        for (var i = 0; i < added.length; i++) {
+          var node = added[i];
+          if (!node || node.nodeType !== 1) { continue; }
+          if (node.tagName === 'VIDEO' || node.tagName === 'AUDIO') { applyElement(node); }
+          if (node.querySelectorAll) {
+            var nested = node.querySelectorAll('video,audio');
+            for (var j = 0; j < nested.length; j++) { applyElement(nested[j]); }
+          }
+        }
+      }
+    });
+    observer.observe(document.documentElement || document, { childList: true, subtree: true });
+  } catch (e) {}
+  document.addEventListener('play', function (e) { if (e.target && (e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) { applyElement(e.target); } }, true);
+  document.addEventListener('loadedmetadata', function (e) { if (e.target && (e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) { applyElement(e.target); } }, true);
+}
+try { if (window.__muteadApplyVolume) { window.__muteadApplyVolume(); } } catch (e) {}
+})();)";
+	const uint64_t id = session->id;
+	const uint64_t seq = ++session->volume_seq;
+	const std::wstring previous_id = session->volume_script_id;
+	session->volume_script_id.clear();
+	if (!previous_id.empty())
+		session->webview->RemoveScriptToExecuteOnDocumentCreated(previous_id.c_str());
+	auto handler = Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+		[this, id, seq](HRESULT result, LPCWSTR script_id) -> HRESULT {
+			Session *current = FindSession(id);
+			if (!current || !current->webview)
+				return S_OK;
+			if (FAILED(result) || !script_id || !*script_id)
+				return S_OK;
+			if (seq != current->volume_seq) {
+				current->webview->RemoveScriptToExecuteOnDocumentCreated(script_id);
+				return S_OK;
+			}
+			current->volume_script_id = script_id;
+			return S_OK;
+		});
+	const HRESULT hr = session->webview->AddScriptToExecuteOnDocumentCreated(script.c_str(), handler.Get());
+	if (FAILED(hr))
+		return;
+	auto ignore = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+		[](HRESULT, LPCWSTR) -> HRESULT { return S_OK; });
+	session->webview->ExecuteScript(script.c_str(), ignore.Get());
 }
 
 void WebViewRuntime::Impl::RemoveScriptletScript(Session *session)
@@ -3528,6 +3691,30 @@ void WebViewRuntime::SetUrl(uint64_t session_id, const std::string &url)
 		} else {
 			impl_->BeginInitialNavigationWithScriptlet(session, url, script);
 		}
+	});
+}
+
+void WebViewRuntime::SetDesiredUrl(uint64_t session_id, const std::string &url)
+{
+	impl_->PostTask([this, session_id, url] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session)
+			return;
+		session->desired_url = url;
+	});
+}
+
+void WebViewRuntime::SetInternalVolume(uint64_t session_id, int volume_percent)
+{
+	impl_->PostTask([this, session_id, volume_percent] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session)
+			return;
+		const int clamped = std::max(0, std::min(100, volume_percent));
+		const bool changed = session->internal_volume != clamped;
+		session->internal_volume = clamped;
+		if (changed)
+			impl_->ApplyVolumeScript(session);
 	});
 }
 

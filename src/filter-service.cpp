@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <initializer_list>
 #include <set>
 
 #include <winhttp.h>
@@ -27,6 +28,14 @@ constexpr size_t kMaxEngineCacheBytes = 256 * 1024 * 1024;
 constexpr const char *kCrackleUserscriptUrl =
 	"https://cdn.jsdelivr.net/npm/@filteringdev/crackle@latest/dist/crackle.user.js";
 constexpr size_t kMaxUserscriptBytes = 1024 * 1024;
+constexpr int64_t kCatalogStaleSeconds = 24 * 3600;
+constexpr size_t kMaxCatalogCacheBytes = 8 * 1024 * 1024;
+constexpr const char *kUBlockIndexUrl =
+	"https://raw.githubusercontent.com/gorhill/uBlock/master/assets/assets.json";
+constexpr const char *kUBlockIndexFallbackUrl =
+	"https://ublockorigin.github.io/uAssetsCDN/ublock/assets.json";
+constexpr const char *kAdGuardIndexUrl =
+	"https://filters.adtidy.org/extension/ublock/filters.json";
 
 struct WinHttpHandle {
 	HINTERNET handle = nullptr;
@@ -196,6 +205,33 @@ bool IsBuiltinSelected(const BuiltinFilterList &list, const GlobalFilterSettings
 	return false;
 }
 
+std::string StoreField(const std::string &text)
+{
+	std::string out;
+	out.reserve(text.size());
+	for (char c : text) {
+		if (c == '\t' || c == '\r' || c == '\n')
+			out += ' ';
+		else
+			out += c;
+	}
+	return TrimCopy(out);
+}
+
+std::vector<std::string> SplitOn(const std::string &text, char separator)
+{
+	std::vector<std::string> parts;
+	size_t start = 0;
+	while (start <= text.size()) {
+		const size_t end = text.find(separator, start);
+		parts.push_back(text.substr(start, end == std::string::npos ? std::string::npos : end - start));
+		if (end == std::string::npos)
+			break;
+		start = end + 1;
+	}
+	return parts;
+}
+
 bool IsValidHttpUrl(const std::string &url)
 {
 	if (url.empty() || url.size() > 2048)
@@ -301,6 +337,8 @@ void FilterService::LoadSettingsLocked()
 		return;
 
 	obs_data_set_default_string(data, "variant", "unified");
+	obs_data_set_default_bool(data, "block_ads", true);
+	obs_data_set_default_bool(data, "variant_enabled", true);
 	obs_data_set_default_bool(data, "easylist", true);
 	obs_data_set_default_bool(data, "easyprivacy", true);
 	obs_data_set_default_bool(data, "badware", false);
@@ -310,11 +348,15 @@ void FilterService::LoadSettingsLocked()
 	obs_data_set_default_string(data, "last_update", "");
 	obs_data_set_default_bool(data, "last_update_failed", false);
 	obs_data_set_default_string(data, "custom_urls", "");
+	obs_data_set_default_string(data, "disabled_custom_urls", "");
+	obs_data_set_default_string(data, "store_filters", "");
 	obs_data_set_default_string(data, "custom_rules", "");
 	obs_data_set_default_string(data, "whitelist", "");
 
 	GlobalFilterSettings raw;
 	raw.variant = obs_data_get_string(data, "variant");
+	raw.block_ads = obs_data_get_bool(data, "block_ads");
+	raw.variant_enabled = obs_data_get_bool(data, "variant_enabled");
 	raw.easylist = obs_data_get_bool(data, "easylist");
 	raw.easyprivacy = obs_data_get_bool(data, "easyprivacy");
 	raw.badware = obs_data_get_bool(data, "badware");
@@ -324,6 +366,27 @@ void FilterService::LoadSettingsLocked()
 	raw.last_update = obs_data_get_string(data, "last_update");
 	raw.last_update_failed = obs_data_get_bool(data, "last_update_failed");
 	raw.custom_urls = SplitLines(obs_data_get_string(data, "custom_urls"));
+	raw.disabled_custom_urls = SplitLines(obs_data_get_string(data, "disabled_custom_urls"));
+	for (const std::string &line : SplitOn(obs_data_get_string(data, "store_filters"), '\n')) {
+		if (line.empty())
+			continue;
+		const auto parts = SplitOn(line, '\t');
+		if (parts.size() < 7)
+			continue;
+		StoreFilter entry;
+		entry.enabled = TrimCopy(parts[0]) != "0";
+		entry.key = TrimCopy(parts[1]);
+		entry.kind = TrimCopy(parts[2]);
+		entry.name = TrimCopy(parts[3]);
+		entry.description = TrimCopy(parts[4]);
+		entry.installed_url = TrimCopy(parts[5]);
+		for (const std::string &url : SplitOn(parts[6], '|')) {
+			const std::string trimmed = TrimCopy(url);
+			if (!trimmed.empty())
+				entry.urls.push_back(trimmed);
+		}
+		raw.store_filters.push_back(std::move(entry));
+	}
 	raw.custom_rules = SplitLines(obs_data_get_string(data, "custom_rules"));
 	raw.whitelist = SplitLines(obs_data_get_string(data, "whitelist"));
 	obs_data_release(data);
@@ -339,6 +402,8 @@ void FilterService::SaveSettingsLocked() const
 		return;
 	obs_data_t *data = obs_data_create();
 	obs_data_set_string(data, "variant", settings_.variant.c_str());
+	obs_data_set_bool(data, "block_ads", settings_.block_ads);
+	obs_data_set_bool(data, "variant_enabled", settings_.variant_enabled);
 	obs_data_set_bool(data, "easylist", settings_.easylist);
 	obs_data_set_bool(data, "easyprivacy", settings_.easyprivacy);
 	obs_data_set_bool(data, "badware", settings_.badware);
@@ -348,6 +413,23 @@ void FilterService::SaveSettingsLocked() const
 	obs_data_set_string(data, "last_update", settings_.last_update.c_str());
 	obs_data_set_bool(data, "last_update_failed", settings_.last_update_failed);
 	obs_data_set_string(data, "custom_urls", JoinLines(settings_.custom_urls).c_str());
+	obs_data_set_string(data, "disabled_custom_urls", JoinLines(settings_.disabled_custom_urls).c_str());
+	std::string store_lines;
+	for (const auto &entry : settings_.store_filters) {
+		store_lines += entry.enabled ? "1\t" : "0\t";
+		store_lines += StoreField(entry.key) + "\t";
+		store_lines += StoreField(entry.kind) + "\t";
+		store_lines += StoreField(entry.name) + "\t";
+		store_lines += StoreField(entry.description) + "\t";
+		store_lines += StoreField(entry.installed_url) + "\t";
+		for (size_t i = 0; i < entry.urls.size(); ++i) {
+			if (i)
+				store_lines += "|";
+			store_lines += StoreField(entry.urls[i]);
+		}
+		store_lines += "\n";
+	}
+	obs_data_set_string(data, "store_filters", store_lines.c_str());
 	obs_data_set_string(data, "custom_rules", JoinLines(settings_.custom_rules).c_str());
 	obs_data_set_string(data, "whitelist", JoinLines(settings_.whitelist).c_str());
 	if (!obs_data_save_json_safe(data, path.c_str(), "tmp", "bak"))
@@ -372,6 +454,45 @@ GlobalFilterSettings FilterService::Sanitize(const GlobalFilterSettings &raw) co
 			break;
 	}
 	out.custom_urls = std::move(urls);
+	std::vector<std::string> disabled;
+	for (const auto &item : raw.disabled_custom_urls) {
+		const std::string url = TrimCopy(item);
+		if (std::find(out.custom_urls.begin(), out.custom_urls.end(), url) != out.custom_urls.end() &&
+		    std::find(disabled.begin(), disabled.end(), url) == disabled.end())
+			disabled.push_back(url);
+	}
+	out.disabled_custom_urls = std::move(disabled);
+
+	std::vector<StoreFilter> store;
+	std::set<std::string> store_keys;
+	for (const auto &raw_entry : raw.store_filters) {
+		StoreFilter entry;
+		entry.key = TrimCopy(raw_entry.key);
+		entry.name = TrimCopy(raw_entry.name);
+		entry.description = TrimCopy(raw_entry.description);
+		entry.kind = raw_entry.kind == "script" ? "script" : "filter";
+		entry.enabled = raw_entry.enabled;
+		entry.installed_url = TrimCopy(raw_entry.installed_url);
+		for (const auto &raw_url : raw_entry.urls) {
+			const std::string url = TrimCopy(raw_url);
+			if (!IsValidHttpUrl(url))
+				continue;
+			if (std::find(entry.urls.begin(), entry.urls.end(), url) == entry.urls.end())
+				entry.urls.push_back(url);
+			if (entry.urls.size() >= 6)
+				break;
+		}
+		if (entry.key.empty() || entry.name.empty() || entry.urls.empty())
+			continue;
+		if (entry.installed_url.empty() || !IsValidHttpUrl(entry.installed_url))
+			entry.installed_url = entry.urls.front();
+		if (!store_keys.insert(entry.key).second)
+			continue;
+		store.push_back(std::move(entry));
+		if (store.size() >= 64)
+			break;
+	}
+	out.store_filters = std::move(store);
 
 	std::vector<std::string> rules;
 	for (const auto &item : raw.custom_rules) {
@@ -401,19 +522,44 @@ GlobalFilterSettings FilterService::Sanitize(const GlobalFilterSettings &raw) co
 	return out;
 }
 
+std::vector<std::string> FilterService::EffectiveCustomUrls(const GlobalFilterSettings &settings) const
+{
+	std::vector<std::string> urls;
+	auto add = [&urls](const std::string &url) {
+		if (!IsValidHttpUrl(url))
+			return;
+		if (std::find(urls.begin(), urls.end(), url) == urls.end())
+			urls.push_back(url);
+	};
+	for (const auto &url : settings.custom_urls) {
+		if (std::find(settings.disabled_custom_urls.begin(), settings.disabled_custom_urls.end(), url) ==
+		    settings.disabled_custom_urls.end())
+			add(url);
+	}
+	for (const auto &entry : settings.store_filters) {
+		if (!entry.enabled)
+			continue;
+		add(entry.installed_url.empty() ? (entry.urls.empty() ? std::string() : entry.urls.front())
+					       : entry.installed_url);
+	}
+	return urls;
+}
+
 bool FilterService::PushConfigToEngine(const GlobalFilterSettings &s)
 {
 	std::string json = "{";
-	json += "\"block_ads\":true";
+	json += std::string("\"block_ads\":") + (s.block_ads ? "true" : "false");
 	json += ",\"variant\":\"" + JsonEscape(s.variant) + "\"";
+	json += std::string(",\"variant_enabled\":") + (s.variant_enabled ? "true" : "false");
 	json += std::string(",\"easylist\":") + (s.easylist ? "true" : "false");
 	json += std::string(",\"easyprivacy\":") + (s.easyprivacy ? "true" : "false");
 	json += std::string(",\"badware\":") + (s.badware ? "true" : "false");
 	json += ",\"custom_urls\":[";
-	for (size_t i = 0; i < s.custom_urls.size(); ++i) {
+	const std::vector<std::string> custom_urls = EffectiveCustomUrls(s);
+	for (size_t i = 0; i < custom_urls.size(); ++i) {
 		if (i)
 			json += ",";
-		json += "\"" + JsonEscape(s.custom_urls[i]) + "\"";
+		json += "\"" + JsonEscape(custom_urls[i]) + "\"";
 	}
 	json += "],\"custom_rules\":[";
 	for (size_t i = 0; i < s.custom_rules.size(); ++i) {
@@ -710,6 +856,239 @@ void FilterService::SetUserscriptUpdatedCallback(std::function<void()> callback)
 	userscript_updated_cb_ = std::move(callback);
 }
 
+std::string FilterService::CatalogCachePath() const
+{
+	const std::string dir = ConfigDir();
+	if (dir.empty())
+		return {};
+	return dir + "\\catalog-cache.json";
+}
+
+std::string FilterService::CatalogCacheJson() const
+{
+	const std::string path = CatalogCachePath();
+	if (path.empty())
+		return {};
+	std::string text;
+	if (!ReadTextFile(Utf8ToWide(path), text, kMaxCatalogCacheBytes))
+		return {};
+	return text;
+}
+
+uint64_t FilterService::CatalogSerial() const
+{
+	return catalog_serial_.load(std::memory_order_acquire);
+}
+
+void FilterService::RequestCatalogRefresh()
+{
+	{
+		std::lock_guard<std::mutex> lock(wake_m_);
+		wake_catalog_ = true;
+	}
+	wake_cv_.notify_all();
+}
+
+void FilterService::RefreshCatalog(bool force)
+{
+	const std::string path = CatalogCachePath();
+	if (path.empty())
+		return;
+	const std::wstring wide_path = Utf8ToWide(path);
+	const int64_t age = CacheAgeSeconds(wide_path);
+	if (!force && age >= 0 && age < kCatalogStaleSeconds)
+		return;
+	auto fetch = [](std::initializer_list<const char *> urls, std::string &out) {
+		for (const char *url : urls) {
+			std::string text;
+			std::wstring error;
+			bool retryable = false;
+			if (HttpDownload(Utf8ToWide(url), text, error, retryable) && !text.empty()) {
+				out = std::move(text);
+				return true;
+			}
+		}
+		return false;
+	};
+	std::string uasset;
+	std::string adguard;
+	const bool got_uasset = fetch({kUBlockIndexUrl, kUBlockIndexFallbackUrl}, uasset);
+	const bool got_adguard = fetch({kAdGuardIndexUrl}, adguard);
+	if (!got_uasset || !got_adguard) {
+		Log(LOG_WARNING, "MuteAd: 필터 스토어 인덱스를 불러오지 못했습니다 — 내장 프리셋과 기존 캐시를 사용합니다");
+		catalog_serial_.fetch_add(1, std::memory_order_acq_rel);
+		return;
+	}
+	if (!EnsureConfigDirectory())
+		return;
+	const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+				 std::chrono::system_clock::now().time_since_epoch())
+				 .count();
+	std::string merged = "{\"fetched_at\":" + std::to_string(now);
+	merged += ",\"uasset\":\"" + JsonEscape(uasset) + "\"";
+	merged += ",\"adguard\":\"" + JsonEscape(adguard) + "\"}";
+	if (WriteTextFile(wide_path, merged))
+		catalog_serial_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void FilterService::RequestInstallStoreFilter(const StoreFilter &entry)
+{
+	{
+		std::lock_guard<std::mutex> lock(store_m_);
+		pending_store_ = entry;
+		pending_store_.enabled = true;
+		pending_store_.installed_url.clear();
+		store_install_pending_ = true;
+		store_install_busy_ = true;
+		store_install_key_ = entry.key;
+		store_install_message_.clear();
+		++store_install_serial_;
+	}
+	{
+		std::lock_guard<std::mutex> lock(wake_m_);
+		wake_install_ = true;
+	}
+	wake_cv_.notify_all();
+}
+
+std::string FilterService::StoreInstallStatusJson() const
+{
+	std::lock_guard<std::mutex> lock(store_m_);
+	std::string json = "{";
+	json += std::string("\"busy\":") + (store_install_busy_ ? "true" : "false");
+	json += std::string(",\"ok\":") + (store_install_ok_ ? "true" : "false");
+	json += ",\"key\":\"" + JsonEscape(store_install_key_) + "\"";
+	json += ",\"message\":\"" + JsonEscape(store_install_message_) + "\"";
+	json += ",\"serial\":" + std::to_string(store_install_serial_) + "}";
+	return json;
+}
+
+void FilterService::ForgetList(const std::string &url)
+{
+	if (url.empty())
+		return;
+	{
+		std::lock_guard<std::mutex> lock(engine_m_);
+		ffi_.ClearListText(url);
+	}
+	const std::wstring path = CachePath(url);
+	if (!path.empty())
+		DeleteFileW(path.c_str());
+	ClearRetry(url);
+}
+
+void FilterService::ProcessStoreInstall()
+{
+	StoreFilter entry;
+	{
+		std::lock_guard<std::mutex> lock(store_m_);
+		if (!store_install_pending_)
+			return;
+		store_install_pending_ = false;
+		entry = pending_store_;
+	}
+	auto finish = [this](bool ok, const std::string &key, const std::string &message) {
+		{
+			std::lock_guard<std::mutex> lock(store_m_);
+			store_install_busy_ = false;
+			store_install_ok_ = ok;
+			store_install_key_ = key;
+			store_install_message_ = message;
+			++store_install_serial_;
+		}
+		if (ok) {
+			std::function<void()> callback;
+			{
+				std::lock_guard<std::mutex> lock(userscript_cb_m_);
+				callback = userscript_updated_cb_;
+			}
+			if (callback)
+				callback();
+		}
+	};
+	if (entry.key.empty() || entry.urls.empty()) {
+		finish(false, entry.key, "invalid");
+		return;
+	}
+	std::string chosen;
+	std::string text;
+	std::wstring last_error;
+	for (const auto &url : entry.urls) {
+		if (!IsValidHttpUrl(url))
+			continue;
+		std::string downloaded;
+		std::wstring error;
+		bool retryable = false;
+		if (HttpDownload(Utf8ToWide(url), downloaded, error, retryable) && !downloaded.empty() &&
+		    downloaded.size() <= kMaxListBytes) {
+			chosen = url;
+			text = std::move(downloaded);
+			break;
+		}
+		last_error = error;
+	}
+	if (chosen.empty() || text.empty()) {
+		Log(LOG_WARNING, "MuteAd: 필터 스토어 항목 '%s' 다운로드 실패 — 기존 캐시를 유지합니다 (%s)",
+		    entry.name.c_str(), WideToUtf8(last_error).c_str());
+		finish(false, entry.key, "unavailable");
+		return;
+	}
+	if (!EnsureConfigDirectory()) {
+		finish(false, entry.key, "unavailable");
+		return;
+	}
+	WriteCache(chosen, text);
+	{
+		std::lock_guard<std::mutex> lock(engine_m_);
+		std::string message;
+		if (!ffi_.SetListText(chosen, text, &message)) {
+			Log(LOG_WARNING, "MuteAd: 필터 스토어 항목 '%s' 엔진 적재 실패: %s", entry.name.c_str(),
+			    message.c_str());
+			finish(false, entry.key, "unavailable");
+			return;
+		}
+	}
+	GlobalFilterSettings updated = Settings();
+	bool found = false;
+	for (auto &existing : updated.store_filters) {
+		if (existing.key == entry.key) {
+			const std::string keep_installed = existing.installed_url;
+			existing = entry;
+			existing.installed_url = chosen;
+			existing.enabled = true;
+			if (existing.name.empty())
+				existing.name = entry.name;
+			(void)keep_installed;
+			found = true;
+			break;
+		}
+	}
+	if (!found) {
+		entry.installed_url = chosen;
+		entry.enabled = true;
+		updated.store_filters.push_back(entry);
+	}
+	std::string cache_key;
+	bool configured = false;
+	{
+		std::lock_guard<std::mutex> lock(settings_m_);
+		updated.last_update = settings_.last_update;
+		updated.last_update_failed = settings_.last_update_failed;
+		settings_ = Sanitize(updated);
+		SaveSettingsLocked();
+		updated = settings_;
+	}
+	configured = PushConfigToEngine(updated);
+	if (configured) {
+		std::lock_guard<std::mutex> lock(engine_m_);
+		cache_key = ffi_.CacheKey();
+	}
+	if (configured && !cache_key.empty())
+		SaveEngineCache(cache_key);
+	Log(LOG_INFO, "MuteAd: 필터 스토어 항목 설치 완료 (%s, %zu bytes)", entry.name.c_str(), text.size());
+	finish(true, entry.key, "installed");
+}
+
 void FilterService::Start()
 {
 	{
@@ -767,6 +1146,10 @@ void FilterService::Start()
 	}
 	for (const auto &url : snapshot.custom_urls)
 		LoadCacheIntoEngine(url);
+	for (const auto &entry : snapshot.store_filters) {
+		if (!entry.installed_url.empty())
+			LoadCacheIntoEngine(entry.installed_url);
+	}
 
 	PushConfigToEngine(snapshot);
 	std::string cache_key;
@@ -964,30 +1347,46 @@ std::chrono::steady_clock::time_point FilterService::NextRetryDeadline() const
 void FilterService::WorkerLoop()
 {
 	// Initial background refresh shortly after start (does not block OBS startup).
-	bool force = false;
-	{
-		std::unique_lock<std::mutex> lock(wake_m_);
-		wake_cv_.wait_for(lock, std::chrono::seconds(2), [this] { return stop_flag_ || wake_flag_; });
-		if (stop_flag_)
-			return;
-		wake_flag_ = false;
-		force = wake_force_;
-		wake_force_ = false;
-	}
-	RefreshNow(force);
-
+	bool initial = true;
 	for (;;) {
-		const auto deadline = NextRetryDeadline();
+		bool force = false;
+		bool do_refresh = false;
+		bool do_catalog = false;
+		bool do_install = false;
 		{
 			std::unique_lock<std::mutex> lock(wake_m_);
-			wake_cv_.wait_until(lock, deadline, [this] { return stop_flag_ || wake_flag_; });
-			if (stop_flag_)
-				break;
-			wake_flag_ = false;
-			force = wake_force_;
-			wake_force_ = false;
+			auto ready = [this] {
+				return stop_flag_ || wake_flag_ || wake_catalog_ || wake_install_;
+			};
+			if (initial) {
+				wake_cv_.wait_for(lock, std::chrono::seconds(2), ready);
+				initial = false;
+				if (stop_flag_)
+					return;
+				do_refresh = true;
+				force = wake_force_;
+				wake_force_ = false;
+				wake_flag_ = false;
+			} else {
+				wake_cv_.wait_until(lock, NextRetryDeadline(), ready);
+				if (stop_flag_)
+					break;
+				do_refresh = wake_flag_;
+				force = wake_force_;
+				wake_force_ = false;
+				wake_flag_ = false;
+			}
+			do_catalog = wake_catalog_;
+			do_install = wake_install_;
+			wake_catalog_ = false;
+			wake_install_ = false;
 		}
-		RefreshNow(force);
+		if (do_install)
+			ProcessStoreInstall();
+		if (do_catalog)
+			RefreshCatalog(false);
+		if (do_refresh)
+			RefreshNow(force);
 	}
 }
 
@@ -1017,7 +1416,7 @@ void FilterService::RefreshNow(bool force)
 		if (IsBuiltinSelected(list, settings))
 			targets.push_back({list.key, list.url});
 	}
-	for (const auto &url : settings.custom_urls)
+	for (const auto &url : EffectiveCustomUrls(settings))
 		targets.push_back({url, url});
 
 	// Drop retry state for lists that are no longer selected so they cannot keep the

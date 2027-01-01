@@ -43,6 +43,7 @@ mod tests {
         let config = FilterConfig::default();
         assert!(config.block_ads);
         assert_eq!(config.variant, ListVariant::Unified);
+        assert!(config.variant_enabled);
         assert!(config.easylist);
         assert!(config.easyprivacy);
         assert!(!config.badware);

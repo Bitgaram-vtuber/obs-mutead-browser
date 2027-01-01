@@ -18,8 +18,20 @@
 
 namespace mutead {
 
+struct StoreFilter {
+	std::string key;
+	std::string name;
+	std::string description;
+	std::string kind = "filter"; // "filter" | "script"
+	std::vector<std::string> urls;
+	std::string installed_url;
+	bool enabled = true;
+};
+
 struct GlobalFilterSettings {
 	std::string variant = "unified"; // "unified" (default) | "standard" | "classic"
+	bool block_ads = true;
+	bool variant_enabled = true;
 	bool easylist = true;
 	bool easyprivacy = true;
 	bool badware = false;
@@ -27,6 +39,8 @@ struct GlobalFilterSettings {
 	bool cosmetic = true;
 	bool crackle_enabled = true;
 	std::vector<std::string> custom_urls;
+	std::vector<std::string> disabled_custom_urls;
+	std::vector<StoreFilter> store_filters;
 	std::vector<std::string> custom_rules;
 	std::vector<std::string> whitelist;
 	std::string last_update; // "YYYY-MM-DD HH:MM:SS" (local time) or empty
@@ -67,6 +81,18 @@ public:
 	// Called on the filter worker thread after the cached userscript has been refreshed.
 	void SetUserscriptUpdatedCallback(std::function<void()> callback);
 
+	// Store filter install/download (background worker). Progress is exposed as JSON
+	// `{busy, ok, key, message, serial}` and polled by the settings dialog.
+	void RequestInstallStoreFilter(const StoreFilter &entry);
+	std::string StoreInstallStatusJson() const;
+	// Removes a list's engine text and local cache file (used when deleting a filter).
+	void ForgetList(const std::string &url);
+
+	// Refreshes the official filter store indexes (24h cache) on the worker thread.
+	void RequestCatalogRefresh();
+	uint64_t CatalogSerial() const;
+	std::string CatalogCacheJson() const;
+
 	// Runs one refresh synchronously on the calling thread. Exposed for tests/diagnostics.
 	void RefreshNow(bool force);
 
@@ -98,6 +124,10 @@ private:
 	void LoadUserscriptCache();
 	void RefreshUserscript(bool force);
 	std::string UserscriptScriptForUrl(const std::string &url) const;
+	std::string CatalogCachePath() const;
+	void RefreshCatalog(bool force);
+	void ProcessStoreInstall();
+	std::vector<std::string> EffectiveCustomUrls(const GlobalFilterSettings &settings) const;
 
 	struct RetryEntry {
 		std::chrono::steady_clock::time_point next_attempt{};
@@ -112,6 +142,8 @@ private:
 	std::condition_variable wake_cv_;
 	bool wake_flag_ = false;
 	bool wake_force_ = false;
+	bool wake_catalog_ = false;
+	bool wake_install_ = false;
 	bool stop_flag_ = false;
 	bool started_ = false;
 	std::atomic<bool> cache_save_pending_{false};
@@ -125,6 +157,15 @@ private:
 	bool userscript_failure_logged_ = false;
 	mutable std::mutex userscript_cb_m_;
 	std::function<void()> userscript_updated_cb_;
+	mutable std::mutex store_m_;
+	bool store_install_pending_ = false;
+	StoreFilter pending_store_;
+	bool store_install_busy_ = false;
+	bool store_install_ok_ = false;
+	std::string store_install_key_;
+	std::string store_install_message_;
+	uint64_t store_install_serial_ = 0;
+	std::atomic<uint64_t> catalog_serial_{0};
 
 	// Transient download failures (HTTP 429 / 5xx / network / empty response) retry with
 	// 15s -> 30s -> 60s -> 120s exponential backoff instead of waiting for the 6h refresh.
