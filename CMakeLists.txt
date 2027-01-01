@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BlueOak-1.0.0
 cmake_minimum_required(VERSION 3.28)
 
-project(mutead VERSION 0.2.0 LANGUAGES CXX)
+project(mutead VERSION 1.0.0 LANGUAGES CXX)
 
 if(NOT WIN32)
 	message(FATAL_ERROR "MuteAd is a Windows-only OBS Studio plugin.")

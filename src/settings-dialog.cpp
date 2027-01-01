@@ -43,7 +43,7 @@
 #include <vector>
 
 #ifndef MUTEAD_VERSION
-#define MUTEAD_VERSION "0.2.0"
+#define MUTEAD_VERSION "1.0.0"
 #endif
 
 namespace mutead {
