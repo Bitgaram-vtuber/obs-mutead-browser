@@ -123,6 +123,9 @@ public:
 	void SetSize(uint64_t session_id, uint32_t width, uint32_t height);
 	void SetFpsLimit(uint64_t session_id, uint32_t fps_limit);
 	void SetStreamVisible(uint64_t session_id, bool visible);
+	// Reports the OBS source activate/show state (active = scene output/preview active,
+	// showing = source item shown) so sleep evaluation/logging has full visibility state.
+	void SetSourceState(uint64_t session_id, bool active, bool showing);
 	void SetSleepMode(uint64_t session_id, SleepMode mode);
 	void SetTransparent(uint64_t session_id, bool transparent);
 	void SetBlockAds(uint64_t session_id, bool block_ads);

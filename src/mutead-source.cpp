@@ -38,6 +38,7 @@ constexpr const char *kKeyHeight = "height";
 constexpr const char *kKeyFps = "fps_limit";
 constexpr const char *kKeyTransparent = "transparent";
 constexpr const char *kKeyCustomCss = "custom_css";
+constexpr const char *kKeyBlockAds = "block_ads";
 constexpr const char *kKeySleepMode = "sleep_mode";
 constexpr const char *kKeyIsolatedAudio = "isolated_audio";
 constexpr const char *kKeyAudioProfile = "audio_profile";
@@ -45,6 +46,7 @@ constexpr const char *kKeyReload = "mutead_reload";
 constexpr const char *kKeyInteractOpen = "mutead_interact_open";
 constexpr const char *kKeyOpenSettings = "mutead_open_settings";
 constexpr const char *kKeyStatsInfo = "mutead_stats_info";
+constexpr const char *kKeyLastUpdateInfo = "mutead_filter_last_update";
 
 // Holds the WGC capture object handed over by the WebView2 UI thread. Shared with the
 // callback so a late callback can never touch freed source memory.
@@ -84,6 +86,20 @@ struct MuteAdSource {
 	uint64_t texture_generation = 0;
 	uint32_t draw_slot = 0;
 	bool has_drawing_slot = false;
+
+	// CPU fallback path (used only when the legacy shared HANDLE cannot be opened by OBS).
+	gs_texture_t *fallback_texture = nullptr;
+	uint32_t fallback_width = 0;
+	uint32_t fallback_height = 0;
+	bool has_fallback_frame = false;
+	std::vector<uint8_t> cpu_frame;
+	bool cpu_fallback_requested = false;
+	bool warn_null_handle_logged = false;
+	bool warn_wide_handle_logged = false;
+	bool warn_open_failed_logged = false;
+	bool first_texture_open_logged = false;
+	bool first_draw_logged = false;
+	bool fallback_logged = false;
 
 	// Video-thread / audio state.
 	AudioCapture audio;
@@ -126,20 +142,22 @@ void SetInfoDescriptions(obs_properties_t *props, MuteAdSource *data)
 		return;
 	if (obs_property_t *info = obs_properties_get(props, kKeyStatsInfo))
 		obs_property_set_description(info, StatsText(data).c_str());
+	if (obs_property_t *info = obs_properties_get(props, kKeyLastUpdateInfo))
+		obs_property_set_description(info, FilterService::Instance().LastUpdateSummary().c_str());
 }
 
 void UpdateVisibility(MuteAdSource *data)
 {
-	bool visible = false;
+	bool active = false;
+	bool showing = false;
 	{
 		std::lock_guard<std::mutex> lock(data->settings_m);
-		visible = data->stream_active && data->stream_showing;
-		if (data->stream_visible == visible)
-			return;
-		data->stream_visible = visible;
+		active = data->stream_active;
+		showing = data->stream_showing;
+		data->stream_visible = active && showing;
 	}
 	if (data->session_id)
-		WebViewRuntime::Instance().SetStreamVisible(data->session_id, visible);
+		WebViewRuntime::Instance().SetSourceState(data->session_id, active, showing);
 }
 
 void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
@@ -161,8 +179,8 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 	if (css.size() > kMaxCssBytes)
 		css.resize(kMaxCssBytes);
 	const bool transparent = obs_data_get_bool(settings, kKeyTransparent);
-	// Ad blocking is always controlled by the shared global filter settings (Tools menu).
-	const bool block_ads = true;
+	// Per-source master switch for ad blocking (restored from the classic properties UI).
+	const bool block_ads = obs_data_get_bool(settings, kKeyBlockAds);
 	const SleepMode sleep_mode = ParseSleepMode(obs_data_get_string(settings, kKeySleepMode));
 	const bool isolated_audio = obs_data_get_bool(settings, kKeyIsolatedAudio);
 	const std::string raw_profile = SanitizeProfileId(obs_data_get_string(settings, kKeyAudioProfile));
@@ -293,10 +311,15 @@ void SourceDestroy(void *ptr)
 		}
 		data->texture_handles[i] = nullptr;
 	}
+	if (data->fallback_texture) {
+		gs_texture_destroy(data->fallback_texture);
+		data->fallback_texture = nullptr;
+	}
 	obs_leave_graphics();
 	data->texture_owner = nullptr;
 	data->texture_generation = 0;
 	data->has_drawing_slot = false;
+	data->has_fallback_frame = false;
 	capture.reset();
 	delete data;
 }
@@ -406,6 +429,17 @@ void SourceVideoTick(void *ptr, float seconds)
 			}
 			obs_leave_graphics();
 			data->has_drawing_slot = false;
+			data->has_fallback_frame = false;
+		};
+		auto enable_cpu_fallback = [&]() {
+			capture->EnableCpuFallback();
+			data->cpu_fallback_requested = true;
+			if (!data->fallback_logged) {
+				data->fallback_logged = true;
+				drop_cached_textures();
+				Log(LOG_INFO,
+				    "MuteAd: WGC 공유 텍스처를 열 수 없어 CPU staging → gs_texture_set_image fallback을 사용합니다");
+			}
 		};
 		if (result == WgcCapture::AcquireResult::Reset) {
 			// Producer invalidated the published frame (resize / stop / start): stop drawing
@@ -419,7 +453,24 @@ void SourceVideoTick(void *ptr, float seconds)
 			// gs_texture_open_shared() takes a 32-bit legacy D3D11_RESOURCE_MISC_SHARED
 			// shared HANDLE (not an NT handle); OBS's public API does not accept arbitrary
 			// NT handles, so keep the legacy handle and reject anything wider than 32 bits.
-			if (shared_handle && reinterpret_cast<uintptr_t>(shared_handle) <= 0xFFFFFFFFull) {
+			bool need_fallback = false;
+			if (!shared_handle) {
+				if (!data->warn_null_handle_logged) {
+					data->warn_null_handle_logged = true;
+					Log(LOG_WARNING,
+					    "MuteAd: WGC 공유 핸들이 비어 있습니다 (slot=%u, generation=%llu)",
+					    slot, static_cast<unsigned long long>(generation));
+				}
+				need_fallback = true;
+			} else if (reinterpret_cast<uintptr_t>(shared_handle) > 0xFFFFFFFFull) {
+				if (!data->warn_wide_handle_logged) {
+					data->warn_wide_handle_logged = true;
+					Log(LOG_WARNING,
+					    "MuteAd: WGC 공유 핸들이 32비트 범위를 넘습니다 (0x%llX) — fallback 사용",
+					    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(shared_handle)));
+				}
+				need_fallback = true;
+			} else {
 				if (data->texture_owner != capture.get() ||
 				    data->texture_generation != generation) {
 					// New capture object or new WGC slot generation (resize / restart):
@@ -442,6 +493,12 @@ void SourceVideoTick(void *ptr, float seconds)
 					if (opened) {
 						data->textures[slot] = opened;
 						data->texture_handles[slot] = shared_handle;
+					} else if (!data->warn_open_failed_logged) {
+						data->warn_open_failed_logged = true;
+						Log(LOG_WARNING,
+						    "MuteAd: gs_texture_open_shared 실패 (slot=%u, handle=0x%08X) — fallback 사용",
+						    slot, static_cast<uint32_t>(
+							      reinterpret_cast<uintptr_t>(shared_handle)));
 					}
 				}
 				if (data->textures[slot]) {
@@ -455,7 +512,57 @@ void SourceVideoTick(void *ptr, float seconds)
 					// All old-generation OBS textures are gone and the new one is ready;
 					// the producer may now release retired slot textures safely.
 					capture->AcknowledgeGeneration(generation);
+					data->has_fallback_frame = false;
+					if (data->cpu_fallback_requested) {
+						data->cpu_fallback_requested = false;
+						capture->DisableCpuFallback();
+					}
+					if (!data->first_texture_open_logged) {
+						data->first_texture_open_logged = true;
+						Log(LOG_INFO,
+						    "MuteAd: 첫 공유 텍스처 열기 성공 (slot=%u, handle=0x%08X, %ux%u)",
+						    slot, static_cast<uint32_t>(
+							      reinterpret_cast<uintptr_t>(shared_handle)),
+						    data->width, data->height);
+					}
+				} else {
+					need_fallback = true;
 				}
+			}
+			if (need_fallback)
+				enable_cpu_fallback();
+		}
+
+		// CPU fallback: upload the latest staging readback into an OBS dynamic texture and
+		// draw it with the same shader path when the shared texture path is unavailable.
+		if (data->cpu_fallback_requested) {
+			uint32_t frame_w = 0;
+			uint32_t frame_h = 0;
+			uint64_t cpu_seq = 0;
+			if (capture->AcquireLatestCpuFrame(data->cpu_frame, frame_w, frame_h, cpu_seq) &&
+			    frame_w > 0 && frame_h > 0) {
+				obs_enter_graphics();
+				if (!data->fallback_texture || data->fallback_width != frame_w ||
+				    data->fallback_height != frame_h) {
+					if (data->fallback_texture)
+						gs_texture_destroy(data->fallback_texture);
+					data->fallback_texture =
+						gs_texture_create(frame_w, frame_h, GS_BGRA, 1, nullptr, GS_DYNAMIC);
+					data->fallback_width = frame_w;
+					data->fallback_height = frame_h;
+				}
+				if (data->fallback_texture) {
+					gs_texture_set_image(data->fallback_texture, data->cpu_frame.data(),
+							     frame_w * 4, false);
+					data->has_fallback_frame = true;
+					if (!data->fallback_logged) {
+						data->fallback_logged = true;
+						Log(LOG_INFO,
+						    "MuteAd: CPU staging → gs_texture_set_image fallback 프레임 준비 완료 (%ux%u)",
+						    frame_w, frame_h);
+					}
+				}
+				obs_leave_graphics();
 			}
 		}
 	}
@@ -573,9 +680,16 @@ void SourceVideoRender(void *ptr, gs_effect_t *effect)
 {
 	(void)effect;
 	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
-	if (!data || !data->has_drawing_slot)
+	if (!data)
 		return;
-	gs_texture_t *texture = data->textures[data->draw_slot];
+	gs_texture_t *texture = nullptr;
+	bool use_fallback = false;
+	if (data->has_drawing_slot && data->textures[data->draw_slot]) {
+		texture = data->textures[data->draw_slot];
+	} else if (data->has_fallback_frame && data->fallback_texture) {
+		texture = data->fallback_texture;
+		use_fallback = true;
+	}
 	if (!texture)
 		return;
 	uint32_t draw_width = 0;
@@ -584,6 +698,11 @@ void SourceVideoRender(void *ptr, gs_effect_t *effect)
 		std::lock_guard<std::mutex> lock(data->settings_m);
 		draw_width = data->width;
 		draw_height = data->height;
+	}
+	if (!data->first_draw_logged) {
+		data->first_draw_logged = true;
+		Log(LOG_INFO, "MuteAd: 첫 프레임 그리기 (%s, %ux%u)",
+		    use_fallback ? "cpu-fallback" : "shared-texture", draw_width, draw_height);
 	}
 	gs_effect_t *default_effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	if (!default_effect)
@@ -639,6 +758,7 @@ void SourceGetDefaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, kKeyFps, 30);
 	obs_data_set_default_bool(settings, kKeyTransparent, true);
 	obs_data_set_default_string(settings, kKeyCustomCss, "");
+	obs_data_set_default_bool(settings, kKeyBlockAds, true);
 	obs_data_set_default_string(settings, kKeySleepMode, "auto");
 	obs_data_set_default_bool(settings, kKeyIsolatedAudio, false);
 	obs_data_set_default_string(settings, kKeyAudioProfile, NewProfileId().c_str());
@@ -656,6 +776,7 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 	obs_properties_add_int(props, kKeyFps, obs_module_text("MuteAdSource.Fps"), kMinFps, kMaxFps, 1);
 	obs_properties_add_bool(props, kKeyTransparent, obs_module_text("MuteAdSource.Transparent"));
 	obs_properties_add_text(props, kKeyCustomCss, obs_module_text("MuteAdSource.CustomCss"), OBS_TEXT_MULTILINE);
+	obs_properties_add_bool(props, kKeyBlockAds, obs_module_text("MuteAdSource.BlockAds"));
 	// Optional isolated audio (single checkbox): own WebView2 environment/Audio Service PID.
 	obs_properties_add_bool(props, kKeyIsolatedAudio, obs_module_text("MuteAdSource.IsolatedAudio"));
 
@@ -667,6 +788,9 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 
 	obs_property_t *info = obs_properties_add_text(props, kKeyStatsInfo, "", OBS_TEXT_INFO);
 	obs_property_text_set_info_type(info, OBS_TEXT_INFO_NORMAL);
+	obs_property_t *last_update = obs_properties_add_text(
+		props, kKeyLastUpdateInfo, obs_module_text("MuteAdSource.Stats.LastUpdate"), OBS_TEXT_INFO);
+	obs_property_text_set_info_type(last_update, OBS_TEXT_INFO_NORMAL);
 
 	obs_properties_add_button2(props, kKeyReload, obs_module_text("MuteAdSource.Reload"), OnReloadClicked, data);
 	obs_properties_add_button2(props, kKeyInteractOpen, obs_module_text("MuteAdSource.InteractOpen"),

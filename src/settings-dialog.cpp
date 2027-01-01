@@ -10,19 +10,26 @@
 #include <obs-module.h>
 #include <shellapi.h>
 
+#include <QAbstractItemView>
 #include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
+#include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStringList>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTableWidgetItem>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -34,6 +41,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifndef MUTEAD_VERSION
+#define MUTEAD_VERSION "0.2.0"
+#endif
 
 namespace mutead {
 namespace {
@@ -75,6 +86,16 @@ std::string JoinLines(const std::vector<std::string> &lines)
 		out += '\n';
 	}
 	return out;
+}
+
+bool IsHttpOrHttpsUrl(const std::string &url)
+{
+	if (url.empty() || url.size() > 2048)
+		return false;
+	std::string lower = url;
+	std::transform(lower.begin(), lower.end(), lower.begin(),
+		       [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
+	return lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0;
 }
 
 bool ExtractJsonU64(const std::string &json, const char *key, uint64_t &out)
@@ -137,108 +158,45 @@ public:
 	explicit SettingsDialog(QWidget *parent) : QDialog(parent)
 	{
 		setWindowTitle(ToQString(Text("MuteAd.Settings.Title", "MuteAd Settings")));
-		setMinimumWidth(560);
+		setMinimumSize(680, 620);
+		applyStyle();
 
 		auto *root = new QVBoxLayout(this);
+		root->setContentsMargins(16, 16, 16, 16);
+		root->setSpacing(12);
+		root->addWidget(buildHeader());
 
-		// --- Filter lists -------------------------------------------------------
-		auto *filter_group = new QGroupBox(ToQString(Text("MuteAd.Settings.FilterGroup", "Ad blocking")), this);
-		auto *filter_layout = new QVBoxLayout(filter_group);
+		tabs_ = new QTabWidget(this);
+		tabs_->addTab(buildFiltersTab(), ToQString(Text("MuteAd.Settings.Tab.Filters", "Ad blocking")));
+		tabs_->addTab(buildAdvancedTab(), ToQString(Text("MuteAd.Settings.Tab.Advanced", "Advanced")));
+		tabs_->addTab(buildStatsTab(), ToQString(Text("MuteAd.Settings.Tab.Stats", "Blocking stats")));
+		root->addWidget(tabs_, 1);
 
-		auto *variant_row = new QHBoxLayout();
-		variant_row->addWidget(new QLabel(ToQString(Text("MuteAd.Settings.Variant", "Filter list")), filter_group));
-		variant_ = new QComboBox(filter_group);
-		variant_->addItem(ToQString(Text("MuteAdSource.Filter.Variant.Unified",
-						 "Korean + YouTube ads (recommended)")),
-				  QStringLiteral("unified"));
-		variant_->addItem(ToQString(Text("MuteAdSource.Filter.Variant.Standard", "Korean sites only")),
-				  QStringLiteral("standard"));
-		variant_->addItem(ToQString(Text("MuteAdSource.Filter.Variant.Classic", "Classic (legacy list)")),
-				  QStringLiteral("classic"));
-		variant_row->addWidget(variant_, 1);
-		filter_layout->addLayout(variant_row);
-
-		easylist_ = new QCheckBox(ToQString(Text("MuteAdSource.Filter.EasyList", "EasyList")), filter_group);
-		easyprivacy_ = new QCheckBox(ToQString(Text("MuteAdSource.Filter.EasyPrivacy", "EasyPrivacy")), filter_group);
-		badware_ = new QCheckBox(ToQString(Text("MuteAdSource.Filter.Badware", "uBlock Filters / Badware")),
-					 filter_group);
-		popup_ = new QCheckBox(ToQString(Text("MuteAdSource.Filter.PopupBlock", "Block pop-ups")), filter_group);
-		cosmetic_ = new QCheckBox(
-			ToQString(Text("MuteAdSource.Filter.Cosmetic", "Hide empty ad spaces cleanly")), filter_group);
-		filter_layout->addWidget(easylist_);
-		filter_layout->addWidget(easyprivacy_);
-		filter_layout->addWidget(badware_);
-		filter_layout->addWidget(popup_);
-		filter_layout->addWidget(cosmetic_);
-		root->addWidget(filter_group);
-
-		// --- Advanced -----------------------------------------------------------
-		auto *advanced_group =
-			new QGroupBox(ToQString(Text("MuteAd.Settings.AdvancedGroup", "Advanced")), this);
-		auto *advanced_layout = new QVBoxLayout(advanced_group);
-		advanced_layout->addWidget(new QLabel(
-			ToQString(Text("MuteAdSource.Filter.CustomUrls", "Add external filter addresses (advanced)")),
-			advanced_group));
-		custom_urls_ = new QPlainTextEdit(advanced_group);
-		custom_urls_->setPlaceholderText(QStringLiteral("https://example.com/filter.txt"));
-		custom_urls_->setFixedHeight(58);
-		advanced_layout->addWidget(custom_urls_);
-		advanced_layout->addWidget(new QLabel(
-			ToQString(Text("MuteAdSource.Filter.CustomRules", "Custom filter rules")), advanced_group));
-		custom_rules_ = new QPlainTextEdit(advanced_group);
-		custom_rules_->setFixedHeight(58);
-		advanced_layout->addWidget(custom_rules_);
-		advanced_layout->addWidget(new QLabel(
-			ToQString(Text("MuteAdSource.Filter.Whitelist", "Sites where ads are not blocked")),
-			advanced_group));
-		whitelist_ = new QPlainTextEdit(advanced_group);
-		whitelist_->setPlaceholderText(QStringLiteral("https://www.youtube.com/watch?v=..."));
-		whitelist_->setFixedHeight(58);
-		advanced_layout->addWidget(whitelist_);
-		advanced_layout->addWidget(new QLabel(
-			ToQString(Text("MuteAd.Settings.WhitelistHint",
-				       "You can paste a full URL — only the site domain (e.g. youtube.com) is saved.")),
-			advanced_group));
-		root->addWidget(advanced_group);
-
-		// --- Statistics ---------------------------------------------------------
-		auto *stats_group = new QGroupBox(ToQString(Text("MuteAd.Settings.StatsGroup", "Blocking stats")), this);
-		auto *stats_layout = new QVBoxLayout(stats_group);
-		stats_summary_ = new QLabel(stats_group);
-		stats_layout->addWidget(stats_summary_);
-		top_title_ = new QLabel(ToQString(Text("MuteAd.Settings.TopTitle", "Top 10 sites blocked")), stats_group);
-		stats_layout->addWidget(top_title_);
-		top_list_ = new QListWidget(stats_group);
-		top_list_->setFixedHeight(150);
-		stats_layout->addWidget(top_list_);
-		auto *stats_buttons = new QHBoxLayout();
-		clear_stats_button_ = new QPushButton(ToQString(Text("MuteAd.Settings.ClearStats", "Clear stats")),
-						     stats_group);
-		stats_buttons->addWidget(clear_stats_button_);
-		stats_buttons->addStretch(1);
-		stats_layout->addLayout(stats_buttons);
-		root->addWidget(stats_group);
-
-		// --- Status + actions ---------------------------------------------------
+		// Fixed common bottom area outside the tabs: status + actions.
+		auto *bottom = new QVBoxLayout();
+		bottom->setSpacing(6);
 		update_status_ = new QLabel(this);
 		update_status_->setWordWrap(true);
-		root->addWidget(update_status_);
+		bottom->addWidget(update_status_);
 		save_status_ = new QLabel(this);
 		save_status_->setWordWrap(true);
-		root->addWidget(save_status_);
+		bottom->addWidget(save_status_);
 
 		auto *actions = new QHBoxLayout();
 		update_button_ = new QPushButton(ToQString(Text("MuteAd.Settings.UpdateNow", "Update filters now")), this);
 		open_folder_button_ = new QPushButton(
 			ToQString(Text("MuteAd.Settings.OpenFolder", "Open settings/cache folder")), this);
 		save_button_ = new QPushButton(ToQString(Text("MuteAd.Settings.Save", "Save")), this);
+		save_button_->setObjectName(QStringLiteral("saveButton"));
+		save_button_->setDefault(true);
 		close_button_ = new QPushButton(ToQString(Text("MuteAd.Settings.Close", "Close")), this);
 		actions->addWidget(update_button_);
 		actions->addWidget(open_folder_button_);
 		actions->addStretch(1);
 		actions->addWidget(save_button_);
 		actions->addWidget(close_button_);
-		root->addLayout(actions);
+		bottom->addLayout(actions);
+		root->addLayout(bottom);
 
 		connect(save_button_, &QPushButton::clicked, this, [this] { Save(); });
 		connect(close_button_, &QPushButton::clicked, this, [this] { accept(); });
@@ -256,6 +214,324 @@ public:
 	}
 
 private:
+	void applyStyle()
+	{
+		setStyleSheet(QString::fromUtf8(R"(
+			QFrame#headerBar {
+				background-color: rgba(127, 127, 127, 24);
+				border: 1px solid rgba(127, 127, 127, 60);
+				border-radius: 12px;
+			}
+			QLabel#headerTitle { font-size: 22px; font-weight: 800; }
+			QLabel#versionBadge {
+				background-color: rgba(59, 130, 246, 210);
+				color: #ffffff;
+				border-radius: 9px;
+				padding: 2px 8px;
+				font-size: 11px;
+				font-weight: 700;
+			}
+			QLabel#headerDesc { font-size: 12px; color: rgba(145, 145, 145, 255); }
+			QTabWidget::pane {
+				border: 1px solid rgba(127, 127, 127, 70);
+				border-radius: 10px;
+				top: -1px;
+			}
+			QTabBar::tab {
+				padding: 8px 18px;
+				margin-right: 4px;
+				border-top-left-radius: 8px;
+				border-top-right-radius: 8px;
+			}
+			QTabBar::tab:selected {
+				background-color: rgba(59, 130, 246, 48);
+				font-weight: 700;
+			}
+			QFrame#card {
+				border: 1px solid rgba(127, 127, 127, 60);
+				border-radius: 10px;
+				background-color: rgba(127, 127, 127, 14);
+			}
+			QFrame#summaryCard {
+				border: 1px solid rgba(127, 127, 127, 60);
+				border-radius: 12px;
+				background-color: rgba(127, 127, 127, 20);
+			}
+			QLabel#statNumber { font-size: 26px; font-weight: 800; }
+			QLabel#statTitle { font-size: 12px; color: rgba(145, 145, 145, 255); }
+			QPushButton#saveButton {
+				background-color: #3b82f6;
+				color: #ffffff;
+				font-weight: 700;
+				padding: 7px 18px;
+				border-radius: 7px;
+				border: none;
+			}
+			QPushButton#saveButton:hover { background-color: #2563eb; }
+			QPushButton#saveButton:pressed { background-color: #1d4ed8; }
+		)"));
+	}
+
+	QWidget *buildHeader()
+	{
+		auto *header = new QFrame(this);
+		header->setObjectName(QStringLiteral("headerBar"));
+		auto *layout = new QVBoxLayout(header);
+		layout->setContentsMargins(16, 12, 16, 12);
+		layout->setSpacing(4);
+
+		auto *top_row = new QHBoxLayout();
+		auto *title = new QLabel(QStringLiteral("MuteAd"), header);
+		title->setObjectName(QStringLiteral("headerTitle"));
+		auto *badge = new QLabel(QStringLiteral("v") + QString::fromLatin1(MUTEAD_VERSION), header);
+		badge->setObjectName(QStringLiteral("versionBadge"));
+		top_row->addWidget(title);
+		top_row->addWidget(badge);
+		top_row->addStretch(1);
+		layout->addLayout(top_row);
+
+		auto *desc = new QLabel(
+			ToQString(Text("MuteAd.Settings.HeaderDesc", "A light, clean ad-blocking browser for OBS")),
+			header);
+		desc->setObjectName(QStringLiteral("headerDesc"));
+		layout->addWidget(desc);
+		return header;
+	}
+
+	QWidget *buildFiltersTab()
+	{
+		auto *page = new QWidget(this);
+		auto *layout = new QVBoxLayout(page);
+		layout->setContentsMargins(14, 14, 14, 14);
+		layout->setSpacing(10);
+
+		auto *card = new QFrame(page);
+		card->setObjectName(QStringLiteral("card"));
+		auto *card_layout = new QVBoxLayout(card);
+		card_layout->setContentsMargins(14, 12, 14, 12);
+		card_layout->setSpacing(8);
+
+		auto *variant_row = new QHBoxLayout();
+		variant_row->addWidget(new QLabel(ToQString(Text("MuteAd.Settings.Variant", "Filter list")), card));
+		variant_ = new QComboBox(card);
+		variant_->addItem(ToQString(Text("MuteAdSource.Filter.Variant.Unified",
+						 "Korean + YouTube ads (recommended)")),
+				  QStringLiteral("unified"));
+		variant_->addItem(ToQString(Text("MuteAdSource.Filter.Variant.Standard", "Korean sites only")),
+				  QStringLiteral("standard"));
+		variant_->addItem(ToQString(Text("MuteAdSource.Filter.Variant.Classic", "Classic (legacy list)")),
+				  QStringLiteral("classic"));
+		variant_row->addWidget(variant_, 1);
+		card_layout->addLayout(variant_row);
+
+		easylist_ = new QCheckBox(ToQString(Text("MuteAdSource.Filter.EasyList", "EasyList")), card);
+		easyprivacy_ = new QCheckBox(ToQString(Text("MuteAdSource.Filter.EasyPrivacy", "EasyPrivacy")), card);
+		badware_ = new QCheckBox(ToQString(Text("MuteAdSource.Filter.Badware", "uBlock Filters / Badware")),
+					 card);
+		popup_ = new QCheckBox(ToQString(Text("MuteAdSource.Filter.PopupBlock", "Block pop-ups")), card);
+		cosmetic_ = new QCheckBox(
+			ToQString(Text("MuteAdSource.Filter.Cosmetic", "Hide empty ad spaces cleanly")), card);
+		card_layout->addWidget(easylist_);
+		card_layout->addWidget(easyprivacy_);
+		card_layout->addWidget(badware_);
+		card_layout->addWidget(popup_);
+		card_layout->addWidget(cosmetic_);
+		layout->addWidget(card);
+		layout->addStretch(1);
+		return page;
+	}
+
+	QWidget *buildAdvancedTab()
+	{
+		auto *page = new QWidget(this);
+		auto *layout = new QVBoxLayout(page);
+		layout->setContentsMargins(14, 14, 14, 14);
+		layout->setSpacing(12);
+
+		// --- External filter install/list card --------------------------------
+		auto *install_card = new QFrame(page);
+		install_card->setObjectName(QStringLiteral("card"));
+		auto *install_layout = new QVBoxLayout(install_card);
+		install_layout->setContentsMargins(14, 12, 14, 12);
+		install_layout->setSpacing(8);
+		install_layout->addWidget(new QLabel(
+			ToQString(Text("MuteAd.Settings.ExternalTitle", "Install external filter")), install_card));
+
+		auto *url_row = new QHBoxLayout();
+		external_input_ = new QLineEdit(install_card);
+		external_input_->setPlaceholderText(QStringLiteral("https://example.com/filter.txt"));
+		external_add_button_ = new QPushButton(
+			ToQString(Text("MuteAd.Settings.ExternalAdd", "+ Add (install)")), install_card);
+		url_row->addWidget(external_input_, 1);
+		url_row->addWidget(external_add_button_);
+		install_layout->addLayout(url_row);
+
+		external_status_ = new QLabel(install_card);
+		external_status_->setWordWrap(true);
+		install_layout->addWidget(external_status_);
+
+		external_list_ = new QListWidget(install_card);
+		external_list_->setMinimumHeight(90);
+		external_list_->setMaximumHeight(150);
+		external_list_->setSelectionMode(QAbstractItemView::NoSelection);
+		install_layout->addWidget(external_list_);
+
+		external_empty_ = new QLabel(
+			ToQString(Text("MuteAd.Settings.ExternalEmpty", "No external filters added yet")),
+			install_card);
+		external_empty_->setAlignment(Qt::AlignCenter);
+		install_layout->addWidget(external_empty_);
+		layout->addWidget(install_card);
+
+		connect(external_add_button_, &QPushButton::clicked, this, [this] { AddExternalFilter(); });
+		connect(external_input_, &QLineEdit::returnPressed, this, [this] { AddExternalFilter(); });
+
+		// --- Custom rules / exception sites card ------------------------------
+		auto *rules_card = new QFrame(page);
+		rules_card->setObjectName(QStringLiteral("card"));
+		auto *rules_layout = new QVBoxLayout(rules_card);
+		rules_layout->setContentsMargins(14, 12, 14, 12);
+		rules_layout->setSpacing(6);
+
+		rules_layout->addWidget(new QLabel(
+			ToQString(Text("MuteAdSource.Filter.CustomRules", "Custom filter rules")), rules_card));
+		custom_rules_ = new QPlainTextEdit(rules_card);
+		custom_rules_->setFixedHeight(86);
+		rules_layout->addWidget(custom_rules_);
+
+		rules_layout->addWidget(new QLabel(
+			ToQString(Text("MuteAdSource.Filter.Whitelist", "Sites where ads are not blocked")),
+			rules_card));
+		whitelist_ = new QPlainTextEdit(rules_card);
+		whitelist_->setPlaceholderText(QStringLiteral("https://www.youtube.com/watch?v=..."));
+		whitelist_->setFixedHeight(86);
+		rules_layout->addWidget(whitelist_);
+		auto *hint = new QLabel(
+			ToQString(Text("MuteAd.Settings.WhitelistHint",
+				       "You can paste a full URL — only the site domain is saved. (e.g. youtube.com)")),
+			rules_card);
+		hint->setWordWrap(true);
+		rules_layout->addWidget(hint);
+		layout->addWidget(rules_card, 1);
+
+		return page;
+	}
+
+	QWidget *buildStatsTab()
+	{
+		auto *page = new QWidget(this);
+		auto *layout = new QVBoxLayout(page);
+		layout->setContentsMargins(14, 14, 14, 14);
+		layout->setSpacing(12);
+
+		// Two summary cards side by side: total + today.
+		auto *cards = new QHBoxLayout();
+		cards->setSpacing(12);
+		auto make_card = [&](const char *title_key, const char *fallback, QLabel *&number_label) {
+			auto *card = new QFrame(page);
+			card->setObjectName(QStringLiteral("summaryCard"));
+			auto *card_layout = new QVBoxLayout(card);
+			card_layout->setContentsMargins(16, 12, 16, 12);
+			card_layout->setSpacing(2);
+			number_label = new QLabel(QStringLiteral("0"), card);
+			number_label->setObjectName(QStringLiteral("statNumber"));
+			auto *title = new QLabel(ToQString(Text(title_key, fallback)), card);
+			title->setObjectName(QStringLiteral("statTitle"));
+			card_layout->addWidget(number_label);
+			card_layout->addWidget(title);
+			return card;
+		};
+		cards->addWidget(make_card("MuteAd.Settings.StatsTotal", "Total blocked", stats_total_number_), 1);
+		cards->addWidget(make_card("MuteAd.Settings.StatsToday", "Today", stats_today_number_), 1);
+		layout->addLayout(cards);
+
+		// Rank | Site | Blocked count table.
+		auto *table_card = new QFrame(page);
+		table_card->setObjectName(QStringLiteral("card"));
+		auto *table_layout = new QVBoxLayout(table_card);
+		table_layout->setContentsMargins(12, 12, 12, 12);
+		table_layout->setSpacing(8);
+		auto *title = new QLabel(ToQString(Text("MuteAd.Settings.TopTitle", "Top 10 sites blocked")),
+					 table_card);
+		table_layout->addWidget(title);
+
+		stats_table_ = new QTableWidget(0, 3, table_card);
+		stats_table_->setHorizontalHeaderLabels(
+			QStringList{QString(ToQString(Text("MuteAd.Settings.ColRank", "Rank"))),
+				    QString(ToQString(Text("MuteAd.Settings.ColSite", "Site"))),
+				    QString(ToQString(Text("MuteAd.Settings.ColCount", "Blocked")))});
+		stats_table_->verticalHeader()->setVisible(false);
+		stats_table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+		stats_table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+		stats_table_->setSelectionMode(QAbstractItemView::NoSelection);
+		stats_table_->setShowGrid(false);
+		stats_table_->setAlternatingRowColors(true);
+		stats_table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+		stats_table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+		stats_table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+		stats_table_->setMinimumHeight(220);
+		table_layout->addWidget(stats_table_);
+		layout->addWidget(table_card, 1);
+
+		auto *stats_buttons = new QHBoxLayout();
+		clear_stats_button_ = new QPushButton(ToQString(Text("MuteAd.Settings.ClearStats", "Clear stats")),
+						     page);
+		stats_buttons->addWidget(clear_stats_button_);
+		stats_buttons->addStretch(1);
+		layout->addLayout(stats_buttons);
+		return page;
+	}
+
+	void RefreshExternalList()
+	{
+		external_list_->clear();
+		const bool empty = external_urls_.empty();
+		external_list_->setVisible(!empty);
+		external_empty_->setVisible(empty);
+		for (size_t i = 0; i < external_urls_.size(); ++i) {
+			const std::string url = external_urls_[i];
+			auto *item = new QListWidgetItem(external_list_);
+			auto *row = new QWidget(external_list_);
+			auto *row_layout = new QHBoxLayout(row);
+			row_layout->setContentsMargins(8, 4, 8, 4);
+			auto *label = new QLabel(ToQString(url), row);
+			label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+			label->setWordWrap(true);
+			auto *remove = new QPushButton(
+				ToQString(Text("MuteAd.Settings.ExternalRemove", "Remove")), row);
+			connect(remove, &QPushButton::clicked, this, [this, url] {
+				external_urls_.erase(
+					std::remove(external_urls_.begin(), external_urls_.end(), url),
+					external_urls_.end());
+				RefreshExternalList();
+			});
+			row_layout->addWidget(label, 1);
+			row_layout->addWidget(remove);
+			item->setSizeHint(row->sizeHint());
+			external_list_->setItemWidget(item, row);
+		}
+	}
+
+	void AddExternalFilter()
+	{
+		const std::string url = TrimCopy(ToStdString(external_input_->text()));
+		if (!IsHttpOrHttpsUrl(url)) {
+			external_status_->setText(ToQString(Text(
+				"MuteAd.Settings.ExternalInvalid",
+				"Enter an address starting with http:// or https://.")));
+			return;
+		}
+		if (std::find(external_urls_.begin(), external_urls_.end(), url) != external_urls_.end()) {
+			external_status_->setText(ToQString(Text("MuteAd.Settings.ExternalDuplicate",
+								 "That filter address is already added.")));
+			return;
+		}
+		external_urls_.push_back(url);
+		external_input_->clear();
+		external_status_->clear();
+		RefreshExternalList();
+	}
+
 	void LoadFromSettings()
 	{
 		const GlobalFilterSettings settings = FilterService::Instance().Settings();
@@ -269,13 +545,20 @@ private:
 		badware_->setChecked(settings.badware);
 		popup_->setChecked(settings.popup_block);
 		cosmetic_->setChecked(settings.cosmetic);
-		custom_urls_->setPlainText(ToQString(JoinLines(settings.custom_urls)));
+		external_urls_ = settings.custom_urls;
+		external_status_->clear();
+		RefreshExternalList();
 		custom_rules_->setPlainText(ToQString(JoinLines(settings.custom_rules)));
 		whitelist_->setPlainText(ToQString(JoinLines(settings.whitelist)));
 	}
 
 	void Save()
 	{
+		// Pick up a URL typed in the install field but not yet added with the Add button.
+		const std::string pending = TrimCopy(ToStdString(external_input_->text()));
+		if (!pending.empty())
+			AddExternalFilter();
+
 		GlobalFilterSettings next = FilterService::Instance().Settings();
 		next.variant = ToStdString(variant_->currentData().toString());
 		next.easylist = easylist_->isChecked();
@@ -283,7 +566,7 @@ private:
 		next.badware = badware_->isChecked();
 		next.popup_block = popup_->isChecked();
 		next.cosmetic = cosmetic_->isChecked();
-		next.custom_urls = SplitNonEmptyLines(custom_urls_->toPlainText());
+		next.custom_urls = external_urls_;
 		next.custom_rules = SplitNonEmptyLines(custom_rules_->toPlainText());
 
 		// Normalize pasted full URLs to bare domains right away (youtube.com etc.).
@@ -346,37 +629,47 @@ private:
 		uint64_t today = 0;
 		ExtractJsonU64(json, "total", total);
 		ExtractJsonU64(json, "today", today);
-		const QString summary = ToQString(Text("MuteAd.Settings.StatsSummary", "Total blocked: %1   |   Today: %2"))
-						.arg(static_cast<qulonglong>(total))
-						.arg(static_cast<qulonglong>(today));
-		stats_summary_->setText(summary);
-		top_list_->clear();
-		for (const auto &entry : ExtractTopDomains(json)) {
-			const QString item =
-				ToQString(Text("MuteAd.Settings.TopItem", "%1 — %2 blocks"))
-					.arg(ToQString(entry.first))
-					.arg(static_cast<qulonglong>(entry.second));
-			top_list_->addItem(item);
+		stats_total_number_->setText(QString::number(static_cast<qulonglong>(total)));
+		stats_today_number_->setText(QString::number(static_cast<qulonglong>(today)));
+
+		const auto top = ExtractTopDomains(json);
+		stats_table_->setRowCount(static_cast<int>(top.size()));
+		for (int row = 0; row < static_cast<int>(top.size()); ++row) {
+			auto *rank = new QTableWidgetItem(QString::number(row + 1));
+			rank->setTextAlignment(Qt::AlignCenter);
+			auto *site = new QTableWidgetItem(ToQString(top[static_cast<size_t>(row)].first));
+			auto *count = new QTableWidgetItem(
+				QString::number(static_cast<qulonglong>(top[static_cast<size_t>(row)].second)));
+			count->setTextAlignment(static_cast<int>(Qt::AlignCenter | Qt::AlignVCenter));
+			stats_table_->setItem(row, 0, rank);
+			stats_table_->setItem(row, 1, site);
+			stats_table_->setItem(row, 2, count);
 		}
 	}
 
+	QTabWidget *tabs_ = nullptr;
 	QComboBox *variant_ = nullptr;
 	QCheckBox *easylist_ = nullptr;
 	QCheckBox *easyprivacy_ = nullptr;
 	QCheckBox *badware_ = nullptr;
 	QCheckBox *popup_ = nullptr;
 	QCheckBox *cosmetic_ = nullptr;
-	QPlainTextEdit *custom_urls_ = nullptr;
+	QLineEdit *external_input_ = nullptr;
+	QPushButton *external_add_button_ = nullptr;
+	QLabel *external_status_ = nullptr;
+	QListWidget *external_list_ = nullptr;
+	QLabel *external_empty_ = nullptr;
+	std::vector<std::string> external_urls_;
 	QPlainTextEdit *custom_rules_ = nullptr;
 	QPlainTextEdit *whitelist_ = nullptr;
+	QLabel *stats_total_number_ = nullptr;
+	QLabel *stats_today_number_ = nullptr;
+	QTableWidget *stats_table_ = nullptr;
+	QPushButton *clear_stats_button_ = nullptr;
 	QLabel *update_status_ = nullptr;
 	QLabel *save_status_ = nullptr;
-	QLabel *stats_summary_ = nullptr;
-	QLabel *top_title_ = nullptr;
-	QListWidget *top_list_ = nullptr;
 	QPushButton *update_button_ = nullptr;
 	QPushButton *open_folder_button_ = nullptr;
-	QPushButton *clear_stats_button_ = nullptr;
 	QPushButton *save_button_ = nullptr;
 	QPushButton *close_button_ = nullptr;
 };

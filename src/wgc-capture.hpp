@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include <windows.h>
 
@@ -59,6 +60,11 @@ public:
 	HANDLE SlotSharedHandle(uint32_t slot) const;
 	void CommitDrawing(uint32_t slot);
 	void ReleaseDrawing(uint32_t slot);
+	// CPU readback fallback used only when the legacy shared HANDLE cannot be opened by
+	// OBS (or exceeds 32 bits). The producer then stages frames to system memory.
+	void EnableCpuFallback();
+	void DisableCpuFallback();
+	bool AcquireLatestCpuFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height, uint64_t &sequence);
 
 	uint32_t Width() const;
 	uint32_t Height() const;

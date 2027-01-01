@@ -157,7 +157,8 @@ target_compile_definitions(mutead
 		UNICODE
 		_UNICODE
 		_WIN32_WINNT=0x0A00
-		WINVER=0x0A00)
+		WINVER=0x0A00
+		MUTEAD_VERSION="${PROJECT_VERSION}")
 
 target_compile_options(mutead PRIVATE
 	$<$<CXX_COMPILER_ID:MSVC>:/utf-8 /permissive- /Zc:__cplusplus /EHsc /W3 /MP>

@@ -18,6 +18,7 @@
 #include <WebView2EnvironmentOptions.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <new>
 #include <mutex>
@@ -368,6 +369,15 @@ struct Session {
 	bool transparent = false;
 	bool block_ads = true;
 	bool stream_visible = true;
+	bool stream_active = true;
+	bool stream_showing = true;
+	double rasterization_scale = 1.0;
+	bool mouse_tracking = false;
+	int last_sleep_target = -1;
+	int last_sleep_visible = -1;
+	int last_sleep_active = -1;
+	int last_sleep_showing = -1;
+	int last_sleep_mode = -1;
 	SleepMode sleep_mode = SleepMode::Auto;
 
 	// WebView2 / DirectComposition objects.
@@ -880,6 +890,161 @@ LRESULT CALLBACK WebViewRuntime::Impl::InteractWndProc(HWND hwnd, UINT message, 
 		}
 		return 0;
 	}
+	case WM_MOUSEMOVE:
+	case WM_LBUTTONDOWN:
+	case WM_LBUTTONUP:
+	case WM_LBUTTONDBLCLK:
+	case WM_RBUTTONDOWN:
+	case WM_RBUTTONUP:
+	case WM_RBUTTONDBLCLK:
+	case WM_MBUTTONDOWN:
+	case WM_MBUTTONUP:
+	case WM_MBUTTONDBLCLK:
+	case WM_XBUTTONDOWN:
+	case WM_XBUTTONUP:
+	case WM_XBUTTONDBLCLK:
+	case WM_MOUSEWHEEL:
+	case WM_MOUSEHWHEEL:
+	case WM_MOUSELEAVE: {
+		if (!session || !session->popup_active || session->popup_hwnd != hwnd || !session->composition)
+			return 0;
+		auto popup_point = [&](LPARAM lp, bool screen_coords) -> POINT {
+			POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+			if (screen_coords)
+				ScreenToClient(hwnd, &pt);
+			// RasterizationScale correction: our controller uses RasterizationScale 1.0,
+			// but divide by the current scale so a future non-1.0 scale still maps client
+			// pixels into WebView2 input coordinates correctly.
+			const double scale = session->rasterization_scale > 0.0 ? session->rasterization_scale : 1.0;
+			if (scale != 1.0) {
+				pt.x = static_cast<LONG>(std::lround(static_cast<double>(pt.x) / scale));
+				pt.y = static_cast<LONG>(std::lround(static_cast<double>(pt.y) / scale));
+			}
+			RECT client{};
+			GetClientRect(hwnd, &client);
+			const LONG max_x = std::max<LONG>(
+				0, static_cast<LONG>(std::floor(static_cast<double>(client.right) / scale)) - 1);
+			const LONG max_y = std::max<LONG>(
+				0, static_cast<LONG>(std::floor(static_cast<double>(client.bottom) / scale)) - 1);
+			pt.x = std::clamp<LONG>(pt.x, 0, max_x);
+			pt.y = std::clamp<LONG>(pt.y, 0, max_y);
+			return pt;
+		};
+		auto popup_modifiers = [&]() -> uint32_t {
+			uint32_t mods = 0;
+			if (GetKeyState(VK_SHIFT) & 0x8000)
+				mods |= interact_mod::kShift;
+			if (GetKeyState(VK_CONTROL) & 0x8000)
+				mods |= interact_mod::kControl;
+			if (GetKeyState(VK_MENU) & 0x8000)
+				mods |= interact_mod::kAlt;
+			return mods;
+		};
+		auto send_mouse = [&](COREWEBVIEW2_MOUSE_EVENT_KIND kind, POINT pt, UINT32 data) {
+			impl->TouchInteraction(session);
+			const uint32_t keys = impl->MouseVirtualKeys(session, popup_modifiers(), false);
+			session->composition->SendMouseInput(
+				kind, static_cast<COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS>(keys), data, pt);
+			session->last_mouse_point = pt;
+			session->has_last_mouse_point = true;
+		};
+		auto any_button_down = [&]() {
+			return session->mouse_left_down || session->mouse_middle_down || session->mouse_right_down;
+		};
+
+		switch (message) {
+		case WM_MOUSEMOVE: {
+			const POINT pt = popup_point(lparam, false);
+			send_mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE, pt, 0);
+			if (!session->mouse_tracking) {
+				TRACKMOUSEEVENT tme{};
+				tme.cbSize = sizeof(tme);
+				tme.dwFlags = TME_LEAVE;
+				tme.hwndTrack = hwnd;
+				if (TrackMouseEvent(&tme))
+					session->mouse_tracking = true;
+			}
+			return 0;
+		}
+		case WM_MOUSELEAVE: {
+			session->mouse_tracking = false;
+			const POINT pt = session->has_last_mouse_point ? session->last_mouse_point : POINT{0, 0};
+			send_mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, pt, 0);
+			return 0;
+		}
+		case WM_LBUTTONDOWN:
+		case WM_LBUTTONDBLCLK:
+			SetFocus(hwnd);
+			SetCapture(hwnd);
+			session->mouse_left_down = true;
+			send_mouse(message == WM_LBUTTONDBLCLK ? COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOUBLE_CLICK
+							       : COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN,
+				   popup_point(lparam, false), 0);
+			return 0;
+		case WM_LBUTTONUP:
+			session->mouse_left_down = false;
+			send_mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP, popup_point(lparam, false), 0);
+			if (!any_button_down())
+				ReleaseCapture();
+			return 0;
+		case WM_RBUTTONDOWN:
+		case WM_RBUTTONDBLCLK:
+			SetFocus(hwnd);
+			SetCapture(hwnd);
+			session->mouse_right_down = true;
+			send_mouse(message == WM_RBUTTONDBLCLK
+					   ? COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOUBLE_CLICK
+					   : COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN,
+				   popup_point(lparam, false), 0);
+			return 0;
+		case WM_RBUTTONUP:
+			session->mouse_right_down = false;
+			send_mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP, popup_point(lparam, false), 0);
+			if (!any_button_down())
+				ReleaseCapture();
+			return 0;
+		case WM_MBUTTONDOWN:
+		case WM_MBUTTONDBLCLK:
+			SetFocus(hwnd);
+			SetCapture(hwnd);
+			session->mouse_middle_down = true;
+			send_mouse(message == WM_MBUTTONDBLCLK
+					   ? COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOUBLE_CLICK
+					   : COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOWN,
+				   popup_point(lparam, false), 0);
+			return 0;
+		case WM_MBUTTONUP:
+			session->mouse_middle_down = false;
+			send_mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_UP, popup_point(lparam, false), 0);
+			if (!any_button_down())
+				ReleaseCapture();
+			return 0;
+		case WM_XBUTTONDOWN:
+		case WM_XBUTTONDBLCLK:
+			SetFocus(hwnd);
+			SetCapture(hwnd);
+			send_mouse(message == WM_XBUTTONDBLCLK ? COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOUBLE_CLICK
+							       : COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOWN,
+				   popup_point(lparam, false), 0);
+			return 0;
+		case WM_XBUTTONUP:
+			send_mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_UP, popup_point(lparam, false), 0);
+			if (!any_button_down())
+				ReleaseCapture();
+			return 0;
+		case WM_MOUSEWHEEL:
+			send_mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL, popup_point(lparam, true),
+				   static_cast<UINT32>(GET_WHEEL_DELTA_WPARAM(wparam)));
+			return 0;
+		case WM_MOUSEHWHEEL:
+			send_mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL, popup_point(lparam, true),
+				   static_cast<UINT32>(GET_WHEEL_DELTA_WPARAM(wparam)));
+			return 0;
+		default:
+			break;
+		}
+		return 0;
+	}
 	case WM_SETFOCUS:
 		// Never call MoveFocus synchronously from WM_SETFOCUS: WebView2 may still be in the
 		// middle of its own focus handling. Defer one message-loop tick and re-check focus.
@@ -1324,6 +1489,7 @@ void WebViewRuntime::Impl::OnControllerCreated(uint64_t id, HRESULT result,
 	ComPtr<ICoreWebView2Controller3> controller3;
 	if (SUCCEEDED(session->controller.As(&controller3)) && controller3) {
 		controller3->put_RasterizationScale(1.0);
+		session->rasterization_scale = 1.0;
 		controller3->put_ShouldDetectMonitorScaleChanges(FALSE);
 	}
 	ApplyBackgroundColor(session);
@@ -2218,7 +2384,11 @@ void WebViewRuntime::Impl::EvaluateSleep(Session *session)
 	const bool hidden = !session->stream_visible;
 	SleepTarget target = SleepTarget::Awake;
 
-	if (interacting) {
+	// A source that is currently shown (and active) must stay Awake regardless of sleep_mode
+	// so the canvas/audio never fade out while the user is not using the interact window.
+	if (session->stream_showing && session->stream_active) {
+		target = SleepTarget::Awake;
+	} else if (interacting) {
 		// Any OBS Interact input or an open native interact window wakes the session
 		// immediately and keeps both WebView2 and WGC capture alive until the hold expires.
 		target = SleepTarget::Awake;
@@ -2246,6 +2416,25 @@ void WebViewRuntime::Impl::EvaluateSleep(Session *session)
 			break;
 		}
 		}
+	}
+
+	const char *target_name =
+		target == SleepTarget::Awake ? "awake" : (target == SleepTarget::LowMemory ? "low_memory" : "suspend");
+	const int visible_i = session->stream_visible ? 1 : 0;
+	const int active_i = session->stream_active ? 1 : 0;
+	const int showing_i = session->stream_showing ? 1 : 0;
+	const int mode_i = static_cast<int>(session->sleep_mode);
+	if (session->last_sleep_target != static_cast<int>(target) || session->last_sleep_visible != visible_i ||
+	    session->last_sleep_active != active_i || session->last_sleep_showing != showing_i ||
+	    session->last_sleep_mode != mode_i) {
+		session->last_sleep_target = static_cast<int>(target);
+		session->last_sleep_visible = visible_i;
+		session->last_sleep_active = active_i;
+		session->last_sleep_showing = showing_i;
+		session->last_sleep_mode = mode_i;
+		Log(LOG_INFO,
+		    "MuteAd: 절전 상태 (visible=%d, active=%d, showing=%d, sleep_mode=%s, target=%s)",
+		    visible_i, active_i, showing_i, SleepModeKey(session->sleep_mode), target_name);
 	}
 
 	const bool pause_capture = target != SleepTarget::Awake;
@@ -3053,6 +3242,21 @@ void WebViewRuntime::SetStreamVisible(uint64_t session_id, bool visible)
 			return;
 		session->stream_visible = visible;
 		if (visible)
+			impl_->ResetRecovery(session);
+		impl_->EvaluateSleep(session);
+	});
+}
+
+void WebViewRuntime::SetSourceState(uint64_t session_id, bool active, bool showing)
+{
+	impl_->PostTask([this, session_id, active, showing] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session)
+			return;
+		session->stream_active = active;
+		session->stream_showing = showing;
+		session->stream_visible = active && showing;
+		if (session->stream_visible)
 			impl_->ResetRecovery(session);
 		impl_->EvaluateSleep(session);
 	});

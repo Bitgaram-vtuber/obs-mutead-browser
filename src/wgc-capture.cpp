@@ -22,6 +22,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <deque>
 #include <mutex>
 
@@ -143,6 +144,19 @@ struct WgcCapture::Core {
 	bool frame_handler_attached = false;
 	bool first_frame_logged = false;
 	bool frame_size_warned = false;
+	bool pixel_probe_done = false;
+
+	// Optional CPU fallback (enabled only if OBS cannot open the shared handle).
+	std::atomic<bool> cpu_fallback_enabled{false};
+	std::mutex cpu_mutex;
+	std::vector<uint8_t> cpu_frame;
+	uint32_t cpu_width = 0;
+	uint32_t cpu_height = 0;
+	uint64_t cpu_sequence = 0;
+	uint64_t cpu_observed_sequence = 0;
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> cpu_staging;
+	uint32_t cpu_staging_width = 0;
+	uint32_t cpu_staging_height = 0;
 
 	void ConfigureSession(const wgc::GraphicsCaptureSession &target);
 	void ReleaseLocked();
@@ -248,6 +262,16 @@ void WgcCapture::Core::DetachDeviceLocked(bool clear_retired)
 		slot.Reset();
 	for (auto &handle : shared_handles)
 		handle.store(nullptr, std::memory_order_release);
+	cpu_staging.Reset();
+	cpu_staging_width = 0;
+	cpu_staging_height = 0;
+	{
+		std::lock_guard<std::mutex> clock(cpu_mutex);
+		cpu_frame.clear();
+		cpu_width = 0;
+		cpu_height = 0;
+		++cpu_sequence;
+	}
 	if (clear_retired) {
 		std::deque<RetiredSlots> to_release;
 		{
@@ -341,6 +365,48 @@ void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sen
 	if (!source)
 		return;
 
+	// Diagnostic: on the first frame only, read a tiny center block through a small staging
+	// texture so the real BGRA pixel values are visible in the OBS log (black-frame triage).
+	if (!pixel_probe_done) {
+		pixel_probe_done = true;
+		D3D11_TEXTURE2D_DESC src_desc{};
+		source->GetDesc(&src_desc);
+		const uint32_t diag_w = std::min<uint32_t>(4, src_desc.Width);
+		const uint32_t diag_h = std::min<uint32_t>(4, src_desc.Height);
+		if (diag_w > 0 && diag_h > 0) {
+			D3D11_TEXTURE2D_DESC diag_desc{};
+			diag_desc.Width = diag_w;
+			diag_desc.Height = diag_h;
+			diag_desc.MipLevels = 1;
+			diag_desc.ArraySize = 1;
+			diag_desc.Format = kFormat;
+			diag_desc.SampleDesc.Count = 1;
+			diag_desc.Usage = D3D11_USAGE_STAGING;
+			diag_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> diag;
+			if (SUCCEEDED(device->CreateTexture2D(&diag_desc, nullptr, diag.GetAddressOf()))) {
+				const UINT left = (src_desc.Width - diag_w) / 2;
+				const UINT top = (src_desc.Height - diag_h) / 2;
+				D3D11_BOX box{};
+				box.left = left;
+				box.top = top;
+				box.front = 0;
+				box.right = left + diag_w;
+				box.bottom = top + diag_h;
+				box.back = 1;
+				context->CopySubresourceRegion(diag.Get(), 0, 0, 0, 0, source.get(), 0, &box);
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				if (SUCCEEDED(context->Map(diag.Get(), 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
+					const uint8_t *px = static_cast<const uint8_t *>(mapped.pData);
+					Log(LOG_INFO,
+					    "WGC: 첫 프레임 픽셀 샘플 (중앙 %ux%u) R=%u G=%u B=%u A=%u (frame=%ux%u)",
+					    diag_w, diag_h, px[2], px[1], px[0], px[3], frame_w, frame_h);
+					context->Unmap(diag.Get(), 0);
+				}
+			}
+		}
+	}
+
 	// Pick a slot that is neither the most recently published one nor the one OBS is drawing.
 	const int latest = latest_slot.load(std::memory_order_acquire);
 	const int drawing = drawing_slot.load(std::memory_order_acquire);
@@ -368,6 +434,46 @@ void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sen
 		box.back = 1;
 		context->CopySubresourceRegion(slots[chosen].Get(), 0, 0, 0, 0, source.get(), 0, &box);
 	}
+	if (cpu_fallback_enabled.load(std::memory_order_acquire)) {
+		if (!cpu_staging || cpu_staging_width != target_w || cpu_staging_height != target_h) {
+			D3D11_TEXTURE2D_DESC staging_desc{};
+			staging_desc.Width = target_w;
+			staging_desc.Height = target_h;
+			staging_desc.MipLevels = 1;
+			staging_desc.ArraySize = 1;
+			staging_desc.Format = kFormat;
+			staging_desc.SampleDesc.Count = 1;
+			staging_desc.Usage = D3D11_USAGE_STAGING;
+			staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			cpu_staging.Reset();
+			if (SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, cpu_staging.GetAddressOf()))) {
+				cpu_staging_width = target_w;
+				cpu_staging_height = target_h;
+			}
+		}
+		if (cpu_staging) {
+			context->CopyResource(cpu_staging.Get(), slots[chosen].Get());
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(context->Map(cpu_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)) &&
+			    mapped.pData) {
+				std::vector<uint8_t> frame_bytes(static_cast<size_t>(target_w) * target_h * 4, 0);
+				const size_t row_bytes = static_cast<size_t>(copy_w) * 4;
+				for (uint32_t y = 0; y < copy_h; ++y) {
+					memcpy(frame_bytes.data() + static_cast<size_t>(y) * target_w * 4,
+					       static_cast<const uint8_t *>(mapped.pData) +
+						       static_cast<size_t>(y) * mapped.RowPitch,
+					       row_bytes);
+				}
+				context->Unmap(cpu_staging.Get(), 0);
+				std::lock_guard<std::mutex> clock(cpu_mutex);
+				cpu_frame.swap(frame_bytes);
+				cpu_width = target_w;
+				cpu_height = target_h;
+				++cpu_sequence;
+			}
+		}
+	}
+
 	context->Flush();
 	last_written = chosen;
 	last_copy_tick = now;
@@ -399,6 +505,7 @@ bool WgcCapture::Core::Start(const std::shared_ptr<Core> &self, HWND hwnd, uint3
 		last_copy_tick = 0;
 		first_frame_logged = false;
 		frame_size_warned = false;
+		pixel_probe_done = false;
 
 		const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
 						    D3D_FEATURE_LEVEL_10_0};
@@ -566,6 +673,10 @@ bool WgcCapture::Core::Resize(const std::shared_ptr<Core> &self, uint32_t w, uin
 		last_copy_tick = 0;
 		first_frame_logged = false;
 		frame_size_warned = false;
+		pixel_probe_done = false;
+		cpu_staging.Reset();
+		cpu_staging_width = 0;
+		cpu_staging_height = 0;
 		// Invalidate the old publication, bump generation and wake the consumer so it drops
 		// its old OBS textures before the first new-generation frame is published.
 		InvalidatePublishedLocked();
@@ -722,6 +833,35 @@ void WgcCapture::ReleaseDrawing(uint32_t slot)
 	int expected = static_cast<int>(slot);
 	core_->drawing_slot.compare_exchange_strong(expected, -1, std::memory_order_release,
 						    std::memory_order_relaxed);
+}
+
+void WgcCapture::EnableCpuFallback()
+{
+	if (core_)
+		core_->cpu_fallback_enabled.store(true, std::memory_order_release);
+}
+
+void WgcCapture::DisableCpuFallback()
+{
+	if (core_)
+		core_->cpu_fallback_enabled.store(false, std::memory_order_release);
+}
+
+bool WgcCapture::AcquireLatestCpuFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height,
+				       uint64_t &sequence)
+{
+	if (!core_)
+		return false;
+	std::lock_guard<std::mutex> lock(core_->cpu_mutex);
+	if (core_->cpu_sequence == core_->cpu_observed_sequence || core_->cpu_width == 0 ||
+	    core_->cpu_height == 0 || core_->cpu_frame.empty())
+		return false;
+	core_->cpu_observed_sequence = core_->cpu_sequence;
+	out = core_->cpu_frame;
+	width = core_->cpu_width;
+	height = core_->cpu_height;
+	sequence = core_->cpu_sequence;
+	return true;
 }
 
 uint32_t WgcCapture::Width() const
