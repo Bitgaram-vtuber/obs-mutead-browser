@@ -1,9 +1,14 @@
 # 🔇 MuteAd — An Ad-Blocking Browser Source for OBS Studio
 
-> **"That awkward moment when an ad suddenly pops up live on stream… gone for good."**
+> **"No more surprise ads popping up right on stream."**
 >
-> Instead of bundling another Chromium copy, MuteAd pairs the **Microsoft Edge WebView2 Evergreen Runtime** already on Windows with Rust's **`adblock-rust`** engine—**blocking ads and trackers before they even render, keeping CJK/Korean IME smooth, and sleeping automatically when hidden.**
+> A free, open-source OBS Studio 33.x plugin powered by Windows' built-in **Microsoft Edge WebView2** and Rust **`adblock-rust`** —
+> blocking ads and trackers before they load, handling YouTube and Chzzk smoothly, supporting native input, and automatically sleeping when hidden.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Version-v1.0.0-2EA043.svg?variant=outline&mode=dark" />
+  <img alt="Version: v1.0.0" src="https://shieldcn.dev/badge/Version-v1.0.0-2EA043.svg?variant=outline&mode=light" />
+</picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Platform-Windows%20x64-0078D6.svg?variant=outline&logo=windows&mode=dark" />
   <img alt="Platform: Windows x64" src="https://shieldcn.dev/badge/Platform-Windows%20x64-0078D6.svg?variant=outline&logo=windows&mode=light" />
@@ -23,307 +28,327 @@
 
 [한국어](README.md) | **English**
 
-**⬇️ [Download latest (`MuteAd-windows-x64.zip`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** · [Easy installer (.exe) & release notes](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)
+**⬇️ [Download Installer (`MuteAd-windows-x64-setup.exe`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)** · [Portable Archive (`MuteAd-windows-x64.zip`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip) · [Release Notes](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)
+
+[Why MuteAd?](#-why-mutead) · [Comparison](#-how-does-it-compare) · [Features](#-features) · [Recommended Filters](#-recommended-filter-lists) · [Install](#-installation) · [Honest Dev Notes](#-honest-developer-notes) · [FAQ](#-faq) · [Credits & License](#-credits--license)
+
+---
+
+## 💡 Why MuteAd?
+
+OBS Studio's built-in Browser Source is great — until an ad suddenly hijacks your stream and you remember you can't install browser extensions inside it.
+
+This has been requested on the [OBS Forum](https://obsproject.com/forum/threads/adblock-on-browser-source.60222/) since **2016**, yet there still wasn't a lightweight, general-purpose ad-blocking browser source plugin for OBS. So **MuteAd** was built from scratch: **quietly mute ads before they ever appear on stream.**
+
+---
+
+## 📊 How Does It Compare?
+
+| Approach | Pros | Cons | **MuteAd v1.0.0** |
+| --- | --- | --- | --- |
+| **Built-in OBS Browser Source** | Included by default | No ad-block extensions → ads show right on stream | ✅ Blocks ads via network, scriptlets, `$redirect` & userscripts |
+| **Chrome / Edge Window Capture** | Uses existing extensions | Window must stay open; messy transparency & layout | ✅ Native OBS source with transparency, smart sleep & URL control |
+| **YouTube-only embed tools** | Simple for YouTube | Doesn't cover general websites or other platforms | ✅ Works across general sites, YouTube, Chzzk & more |
+| **Curtain / overlay hiders** | Hides ads while visible | The ad still loads and plays underneath | ✅ Stops ads **before** they load |
+
+---
+
+## 🧩 Features
+
+In **`v1.0.0`**, global ad-blocking settings live in a dedicated **`Tools → MuteAd Settings...`** dialog, so you can manage every source from one clean place!
+
+### 1. 🛠️ Dedicated Settings Dialog (`Tools → MuteAd Settings...`)
+- **One shared engine across all sources** — keeps memory low no matter how many sources you add. *(Saved to `%APPDATA%\obs-studio\plugin_config\mutead\filter-settings.json`.)*
+- **Master toggle** — turn ad & tracker blocking ON/OFF globally.
+- **`filterslists-KO` variant** *(choose one)*: **Unified (default, recommended)** Korean + major global sites like YouTube · **Standard** Korean-focused balance · **Classic** conservative ruleset.
+- **`EasyList` (default ON)** · **`EasyPrivacy` (default ON)** · **`uBlock Filters / Badware` (optional)**.
+- **`Use Chzzk ad-removal script (crackle)` (default ON)** — caches and injects [`FilteringDev/crackle`](https://github.com/FilteringDev/crackle) (`MPL-2.0`) via a lightweight `@match` userscript loader to neutralize Chzzk pre-roll and mid-roll ad schedules. *(Toggle it OFF anytime in Settings!)*
+- **Popup blocking** · **Minimal cosmetic CSS hiding (default ON)**.
+- **Custom filter URLs · custom rules · allowlisted sites** — pasting a full URL automatically extracts its domain, and changes apply immediately without restarting OBS.
+- **Lightweight block stats** — **Total blocked · Today · Top 10 blocked domains**.
+- **Manual update & folder access** — updates automatically at startup + every 6 hours, plus instant buttons to refresh or open your config/cache folders.
+
+### 2. 🖥️ Per-Source Properties (`MuteAd Browser (Ad-Block)`)
+With global filters moved to `Tools`, source properties stay clean and easy to read:
+- **`URL` · `Width` · `Height` · `FPS Limit` · `Transparent Background` · `Custom CSS` · `Refresh`**
+- **Blocked ad counter** — see how many ads and trackers were stopped.
+- **`Interact (IME)`** — opens a native Win32 popup window with full IME support (great for Korean/Japanese/Chinese input, `F5`/`Ctrl+R` reload, and safe minimize handling).
+- **`Open Ad-Block Settings...`** — jumps straight to `Tools → MuteAd Settings...`.
+
+### 3. 😴 Smart Sleep When Hidden
+- **`Auto (recommended)`** — when hidden, keeps active audio, WebSocket, or EventSource connections alive while pausing capture; puts idle pages to sleep with `TrySuspend()` and resumes cleanly without reloading.
+- **`Always Sleep`** — maximum CPU/RAM savings whenever hidden.
+- **`Never Sleep`** — keeps pages running as normal while hidden.
+
+### 4. 🔊 Smart Audio Routing & Isolated Audio
+- **Default mode** — automatically detects the active audible source and routes only one representative feed to OBS's mixer to prevent duplicate echo.
+- **Isolated Audio (separate volume control)** — enable on any specific source that needs its own dedicated volume slider.
+
+---
+
+## ⭐ Recommended Filter Lists
+
+> **💡 Tailor it to your stream & region!**
+> Out of the box, **`EasyList` + `EasyPrivacy` + `filterslists-KO Unified` (which also covers YouTube & Korean platforms like Chzzk/SOOP)** keep most sites clean right away.
+> For **English / international streamers**, adding **`uBlock filters`** and **`Fanboy's Annoyance List`** below is a great next step — and you can turn off the Chzzk toggle anytime if you don't use Korean platforms!
+
+### 1️⃣ Built-in Defaults
+
+| List | Default | What it does |
+| --- | --- | --- |
+| **`EasyList`** | **ON** | The core global filter list for banner, popup, and video ads across the web. |
+| **`EasyPrivacy`** | **ON** | Blocks hidden analytics and tracking scripts — lighter pages and better privacy. |
+| **`filterslists-KO Unified`** | **ON** | Built-in Korean web & SOOP rules plus YouTube / global site coverage. *(If you never visit Korean sites, you can switch to Standard or turn it off and add `uBlock filters` instead!)* |
+| **`crackle` (Chzzk script)** | **ON** | Optional `@match` userscript that only runs on **Naver Chzzk (`chzzk.naver.com`)** to remove pre-roll/mid-roll ads. Zero impact on other sites — toggle OFF anytime in Settings. |
+| **`uBlock Filters / Badware`** | OFF | Blocks malware, phishing, and fake download sites — handy if you ever open viewer-submitted links. |
+
+> **※ Note for non-Korean streamers:** `crackle` only activates on `chzzk.naver.com`, so it does nothing on YouTube, Twitch, or regular websites. You can leave it as-is or switch **`Use Chzzk ad-removal script (crackle)`** OFF in `Tools → MuteAd Settings...`.
+
+---
+
+### 2️⃣ Optional External Filters (Global & Regional Picks)
+
+> [!TIP]
+> **🎯 Quick 1-Second Combos**
+> - **English / Global streamers (recommended):** Defaults + **`uBlock filters`** + **`Fanboy's Annoyance List`**
+> - **Privacy-first link sharing:** Add **`Legitimate URL Shortener`**
+> - **Regional sites (EU / JP / CN):** Pick only the region you actually visit below!
+
+Paste any URL below (one per line) into **`Tools → MuteAd Settings...` → Custom Filter List URLs**, then click **Save**!
+
+---
+
+#### 🍪 1. Cookie Banners & Annoying Popups *(pick **one** of the two!)*
+
+| ⭐ **Fanboy's Annoyance List** `Light · Recommended` |
+| --- |
+| **What it blocks:** Cookie consent banners, newsletter popups, chat widgets, and floating banners. |
+| **Who it's for:** Streamers who frequently open international news, wikis, or reference sites. |
+| **When to add it:** Add this when *"Accept Cookies"* or *"Subscribe"* popups keep covering your browser source. *(If you mostly use Korean sites, you can skip it!)* |
+
+```text
+https://secure.fanboy.co.nz/fanboy-annoyance.txt
+```
+
+| 🧹 **AdGuard Annoyances** `Stronger` |
+| --- |
+| **What it blocks:** Cookie notices, app-install prompts, mobile banners, social buttons, and notification popups. |
+| **Who it's for:** Streamers who want even fewer popups than Fanboy removes. |
+| **When to add it:** Use this **instead of Fanboy** if *"Open in App"* or floating prompts still slip through. *(Overlaps with Fanboy — keep just one!)* |
+
+```text
+https://filters.adtidy.org/extension/ublock/filters/14.txt
+```
+
+---
+
+#### 🛡️ 2. Extra Ad-Blocking Power
+
+| ⭐ **uBlock filters** `Top Upgrade` |
+| --- |
+| **What it blocks:** Newer video/pop-under ads and anti-adblock bypass rules that EasyList hasn't caught yet. |
+| **Who it's for:** Anyone who occasionally sees ads or *"Disable your ad blocker"* dialogs on YouTube or international sites. |
+| **When to add it:** Start here if an ad ever slips past the defaults — if everything already looks clean, you don't need to add it! |
+
+```text
+https://ublockorigin.github.io/uAssets/filters/filters.txt
+```
+
+| 🌍 **AdGuard Base** `Secondary Backup` |
+| --- |
+| **What it blocks:** Global banner, text, and video ads not already covered by EasyList. |
+| **Who it's for:** Users who want maximum backup coverage across international sites. |
+| **When to add it:** Only add if international banners still show up even with `uBlock filters` enabled — otherwise most rules overlap and can be skipped! |
+
+```text
+https://filters.adtidy.org/extension/ublock/filters/2.txt
+```
+
+---
+
+#### 🔗 3. Cleaner Links (Remove Tracking Tags)
+
+| 🔗 **Legitimate URL Shortener** `Privacy` |
+| --- |
+| **What it blocks:** Strips tracking query parameters like `utm_source` and `fbclid` from URLs. |
+| **Who it's for:** Streamers who frequently show or share clean links on screen. |
+| **When to add it:** Add it if you want tidier URLs and less tracking metadata — totally optional if you only care about blocking visual ads. |
+
+```text
+https://raw.githubusercontent.com/DandelionSprout/adfilt/master/LegitimateURLShortener.txt
+```
+
+---
+
+#### 🌍 4. Regional Lists *(only if you visit those sites!)*
+
+| 🇩🇪 **EasyList Germany** `German` |
+| --- |
+| **What it blocks:** Ads on German-language news, tech, and community sites. |
+| **When to add it:** Add it if you visit German sites on stream — skip otherwise! |
+
+```text
+https://easylist.to/easylistgermany/easylistgermany.txt
+```
+
+| 🇫🇷 **Liste FR** `French` |
+| --- |
+| **What it blocks:** Ads on French-language websites and news portals. |
+| **When to add it:** Add it if you visit French sites on stream — skip otherwise! |
+
+```text
+https://easylist-downloads.adblockplus.org/liste_fr.txt
+```
+
+| 🇯🇵 **AdGuard Japanese** `Japanese` |
+| --- |
+| **What it blocks:** Ads on Japanese news, wikis, guides, communities, and video sites. |
+| **When to add it:** Add it when Japanese ads show up on Japanese pages — if you don't visit them, feel free to skip! |
+
+```text
+https://filters.adtidy.org/extension/ublock/filters/7.txt
+```
+
+| 🇨🇳 **EasyList China** `Chinese` |
+| --- |
+| **What it blocks:** Banner and popup ads on Chinese-language sites and communities. |
+| **When to add it:** Add it when Chinese banner ads appear on Chinese pages — skip otherwise! |
+
+```text
+https://easylist-downloads.adblockplus.org/easylistchina.txt
+```
 
 > [!NOTE]
-> ### 🌍 Welcome — built with streamers everywhere in mind!
-> I'm a Korean developer, so the main repository page starts in Korean (thanks for understanding!).
-> Inside the plugin, you get a **full English UI (`en-US`)**, **EasyList & EasyPrivacy** enabled by default, and support for your own custom filter URLs.
+> **💛 Adjust comfortably to match your setup!**
+> There's no strict right number of filter lists — start with the defaults and add what fits the sites you actually use.
 >
-> **→ [한국어 안내 문서 보기 (README.md)](README.md)**
-
-[Why I built it](#-why-i-built-it) · [Comparison](#-how-it-compares) · [Features](#-feature-walkthrough) · [Honest dev notes](#-honest-developer-notes--things-i-couldnt-magically-fix) · [Install](#-how-to-install-beginner-friendly) · [FAQ](#-faq) · [Sources, Licenses & Thanks](#-sources-licenses--heartfelt-thanks)
-
----
-
-## 💡 Why I built it
-
-OBS Studio's built-in browser source is awesome—except for that one moment every streamer eventually runs into:
-
-> **"I opened a webpage in OBS… and now an ad is playing live, and I can't even install an ad-blocker."**
-
-Turns out I wasn't alone. People have been asking for ad-blocking in OBS's browser source on the [official OBS forum](https://obsproject.com/forum/threads/adblock-on-browser-source.60222/) since **2016**. Between OBS's embedded CEF architecture and maintenance realities, a general-purpose ad-blocking browser source plugin still didn't exist publicly.
-
-*"Well, if it doesn't exist yet… I guess I'll just build it myself!"*
-
-And that's **MuteAd**—literally short for **muting ads** right out of your stream.
+> That said, stacking too many overlapping lists can use extra memory or occasionally hide a legitimate button or layout element. If a page ever looks off, just remove the last URL you added or add that site to your **Allowlist** and it will go right back to normal.
+>
+> **🔜 Coming in `v1.1.0`:** A built-in **`Filter Store` tab** inside `MuteAd Settings` so you can browse cards and install lists with a single click — no copy-pasting URLs!
 
 ---
 
-## 📊 How it compares
+## 📦 Installation
 
-| Option | Good for | Catch | **MuteAd** |
-| --- | --- | --- | --- |
-| **OBS built-in browser source** | Preinstalled, zero setup | No extension support → ads show up | ✅ Blocks ads/trackers at the network layer |
-| **Window-capturing Chrome/Edge** | Uses your normal extensions | Window must stay open; transparency & clutter | ✅ Runs inside OBS with transparency & auto-sleep |
-| **YouTube-embed-only tools** | Handy for YT embeds only | Can't handle general webpages | ✅ Works on general websites too |
-| **Ad-curtain overlays** | Hides the screen during ads | Ads still load and play | ✅ Blocks ads **before** they load |
+### Requirements
+- **Windows 10 (22H2+) / Windows 11 (64-bit)**
+- **GPU:** Any Direct3D 11 + WGC GPU (**NVIDIA GeForce · AMD Radeon · Intel Iris Xe / Arc**)
+- **OBS Studio 33.x** (64-bit — `33.0.x` and `33.1.x`)
+- **[Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)** *(pre-installed on Windows 11 and most Windows 10 PCs; if missing, MuteAd guides you to the official download page.)*
 
----
+### ⚠️ Use the Official `ProgramData` Path (`OBS 34.0+`)
+Per OBS's [Legacy Plugin Developer Info](https://obsproject.com/kb/legacy-plugin-developer-info), **`OBS 34.0` drops the legacy `C:\Program Files\obs-studio\obs-plugins\64bit\` path**. MuteAd installs to the official **`C:\ProgramData\obs-studio\plugins\mutead\`** location.
 
-## 🧩 Feature Walkthrough
+### Option A · Installer (Recommended)
+1. Download **`MuteAd-windows-x64-setup.exe`** from the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest).
+2. Run it — it installs automatically to **`C:\ProgramData\obs-studio\plugins\mutead\`** and gently prompts you if OBS is still running.
+3. Since the installer is unsigned, Windows **SmartScreen** may show a blue prompt — click **More info → Run anyway**.
+4. To uninstall later, use **Windows Settings → Apps → Installed apps → `MuteAd Browser (Ad-Block)`** *(with an option to also remove saved settings and caches).*
 
-Every control you see inside **Properties** of **`MuteAd Browser (Ad-Block)`**, explained plainly:
-
-### 1. 🖥️ Display Basics — *clean, sized to fit, transparent if you want*
-- **`URL`** — the webpage to load.
-- **`Width (px)` / `Height (px)`** — source resolution. Match what you actually need to save memory.
-- **`FPS limit`** — cap frame rate; lowering it for static pages keeps laptops cool and light.
-- **`Transparent background`** — drop the page background so overlays/chat widgets float right over your scene.
-- **`Custom CSS`** — tweak fonts, colors, or spacing on the fly.
-- **`Reload page`** — refresh the page with one click.
-
-### 2. 🛡️ Ad & Tracker Blocking — *one shared engine for every source*
-> **Neat detail:** even with multiple MuteAd sources, only **one** Rust filter engine runs in memory. *(Settings saved at `%APPDATA%\obs-studio\plugin_config\mutead\filter-settings.json`.)*
-
-- **`Block ads and trackers`** — master ON/OFF switch.
-- **`filterslists-KO` variant** *(choose one)*: **Unified (recommended, default ON)** — Korean filters plus major global sites such as YouTube · **Standard** — Korean sites only · **Classic**
-- **`EasyList` (default ON)** — classic global ad filter list.
-- **`EasyPrivacy` (default ON)** — blocks tracking scripts and analytics beacons.
-- **`uBlock Filters / Badware` (optional)** — extra protection against malicious/shady sites.
-- **`Block pop-ups`** — stops surprise popup windows mid-stream.
-- **`Hide ad elements with cosmetic CSS` (default ON)** — collapses empty spaces left behind by blocked ads.
-- **`Additional filter list URLs` · `Custom filter rules` · `Whitelisted sites`** — add your own lists/rules, or exempt a site that breaks.
-- **`Update filters now` / `Filter list status`** — refreshes automatically **shortly after startup + every 6 hours**, or anytime on demand.
-- **`Blocked requests`** — live count of ads and trackers MuteAd quietly stopped. *(Strangely satisfying to watch!)*
-
-### 3. ⌨️ Interaction & CJK/Korean IME — *typing actually works*
-- **`Open Interact Window (IME)`** — opens a **native Windows Win32 popup**!
-  - OBS's built-in Qt Interact window can't reliably relay CJK/Korean IME composition. This native popup lets Hangul/CJK switching and composition work normally for logins, search, and chat.
-  - Log in once in the default environment and it carries over to every other default MuteAd source.
-
-### 4. 😴 Smart Auto-Suspend — *takes a nap when you're not looking*
-- **`Auto` (recommended)** — when a source is hidden, if **audio or WebSocket/EventSource** is still active, MuteAd pauses only capture and drops memory target to `Low` (connections stay alive!). Otherwise it calls `TrySuspend()` and wakes back up via `Resume()` **without reloading**.
-- **`Always sleep fully`** — always suspend when hidden for maximum CPU/RAM savings.
-- **`Never sleep`** — keep running normally even while hidden.
-
-### 5. 🔊 Automatic Audio & Optional Isolation — *no echo by default*
-- **Default mode (unchecked)** — even with multiple MuteAd sources, MuteAd detects which one is actually playing sound and routes **only one representative source** to OBS's audio mixer *(no double/triple echo!)*.
-- **`Use isolated audio (separate volume)`** — need a dedicated volume slider for one source? Check this single box at the bottom of its properties.
-
----
-
-## 💬 Honest Developer Notes & "Things I Couldn't Magically Fix"
-
-Instead of pretending everything is magic, here are the real engineering trade-offs:
-
-1. **WebView2 is closed-source.**
-   - All sources sharing one `UserDataFolder` share a **single `Audio Service`**—even with multi-profile.
-   - Separating *every* source by default would double memory usage and force logins everywhere. So MuteAd defaults to **shared environment + single auto-elected audio output**, and gives you **one checkbox** (`Use isolated audio`) when you genuinely need separate volume bars. No fragile DLL hooking or virtual audio cables!
-
-2. **OBS's built-in Qt Interact window has structural CJK IME limits.**
-   - Rather than fighting Qt endlessly, MuteAd supports **Track A** (built-in Interact compatibility) and **Track B** (native Win32 popup window for proper IME). One extra click, way better typing.
-
-3. **No password saving or auto-login—on purpose.**
-   - Isolated-audio sources use a fresh profile, so you'll need to log in again there. Storing user passwords inside an open-source OBS plugin is a security line I refuse to cross.
-
-4. **Public WGC APIs don't expose true zero-copy.**
-   - Frame-pool surfaces can't be opened directly as shared textures, so MuteAd uses **zero CPU copies + one GPU `CopyResource`**, reusing each ring-slot texture after opening it once.
-
-5. **I still gave it everything I had—and about AI tools, honestly:**
-   - I'm more of a *"spot the problem → design the fix → verify every detail"* creator than someone who memorizes every C++/Rust API by heart.
-   - I openly used **AI coding tools** for implementation, refactoring, and debugging—while personally owning **① the core design & feature choices, ② security boundaries (no password saving, no bundled filter lists), ③ GitHub Actions CI & Rust tests (25/25), and ④ fixing 11 real bugs found during code review.**
-   - Standard **Direct3D 11 + WGC** with **zero vendor-specific code** means **NVIDIA GeForce, AMD Radeon, and Intel Iris Xe / Arc** all work! *(The real-machine OBS load test was done on an Intel Iris Xe laptop; Windows binaries were built via GitHub Actions cloud CI.)*
-
----
-
-## 💻 Requirements
-
-- **OS:** Windows 10 (22H2+) / Windows 11 (64-bit)
-- **GPU:** Any Direct3D 11 + WGC GPU (**NVIDIA GeForce · AMD Radeon · Intel Iris Xe / Arc** — no vendor lock-in)
-- **OBS Studio:** **33.x** (64-bit — `33.0.x` and `33.1.x` both supported)
-- **Runtime:** [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) *(already preinstalled on Windows 11 and modern Windows 10)*
-
----
-
-## 📦 How to Install (Beginner-Friendly)
-
-### ⚠️ Important: Legacy Plugin Folder Deprecation (`OBS 34.0`)
-
-Older guides tell you to drop plugins into **`C:\Program Files\obs-studio\obs-plugins\64bit\`**.
-Per OBS's official policy ([*Legacy Plugin Developer Info*](https://obsproject.com/kb/legacy-plugin-developer-info), 2026-09-21), **starting with `OBS 34.0`, legacy paths are no longer supported:**
-
-| Type | Path | Status |
-| --- | --- | --- |
-| **Legacy (being discontinued)** | `C:\Program Files\obs-studio\obs-plugins\64bit\`<br>`C:\Program Files\obs-studio\data\obs-plugins\<name>\` | ❌ **No longer loaded in `OBS 34.0`+** |
-| **New official path ✅** | **`C:\ProgramData\obs-studio\plugins\mutead\`** | ✅ **Supported in OBS 33.x and ready for OBS 34+** |
-
-### Step 1 — Pick one installation method (just ONE of the two!)
-
-#### ✅ Option 1 · Easy installer (recommended — just double-click!)
-
-1. Open the **[Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)** and download **`MuteAd-windows-x64-setup.exe`** from the latest release's **Assets**. *(The installer ships with upcoming releases; if it is not listed yet, use Option 2 below.)*
-2. **Double-click** the downloaded `.exe` and follow the wizard — it installs straight to OBS's official plugin path, **`C:\ProgramData\obs-studio\plugins\mutead\`** *(OBS 33.x · 34.0+ ready)*.
-3. **Heads-up:** the installer is not code-signed yet, so Windows **SmartScreen** may show a blue *"Windows protected your PC"* prompt. It is the official MuteAd release — click **More info → Run anyway**.
-4. When the wizard finishes, restart OBS and follow **Step 3** below. 🎉
-   - If OBS Studio is running, the wizard kindly asks you to close it and offers **Retry / Cancel**.
-   - To remove it later, open **Settings → Apps → Installed apps** and uninstall **`MuteAd Browser (Ad-Block)`**. Your OBS settings (`%APPDATA%\obs-studio\plugin_config\mutead\`) and filter cache (`%LocalAppData%\MuteAd\`) stay safe.
-
-#### 📦 Option 2 · Manual install (`MuteAd-windows-x64.zip`)
-1. **[⬇️ Download the latest `MuteAd-windows-x64.zip`](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)** *(want release notes or an older version? Check the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)!)*
-2. Inside, you'll find **`obs-studio` → `plugins` → `mutead`**. That whole **`mutead`** folder is what you copy!
-
-### Step 2 — Put it in the right place (Option 2 — pick ONE)
-
-#### ① Installed OBS *(recommended for Option 2)*
-1. **Close OBS completely.**
-2. Press **`Win` + `R`**, paste the path below, and press **Enter** *(this opens `ProgramData` even though it's normally hidden!)*:
+### Option B · Portable ZIP
+1. Download **[`MuteAd-windows-x64.zip`](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)**.
+2. Copy the extracted **`mutead`** folder into:
+   - **Standard OBS:** `C:\ProgramData\obs-studio\plugins\mutead\` *(press `Win + R` to open the folder)*
+   - **Portable OBS:** `obs-studio\plugins\mutead\`
+   - **Custom path:** `setx OBS_PLUGINS_PATH C:\MuteAd\plugins`
+3. Verify the layout:
    ```text
-   C:\ProgramData\obs-studio\plugins
-   ```
-   - *(If Windows says it can't find the folder, open `C:\ProgramData\obs-studio` first and create a new folder named `plugins`.)*
-3. Drag the **`mutead`** folder into `plugins` (click **Continue** if asked for admin permission).
-4. Check that it looks **exactly** like this *(not `plugins\mutead\mutead\mutead.dll`!)*:
-   ```text
-   C:\ProgramData\obs-studio\plugins\mutead\
+   ...\plugins\mutead\
    ├── mutead.dll
    ├── bin\64bit\mutead.dll
-   ├── data\locale\en-US.ini
    ├── data\locale\ko-KR.ini
+   ├── data\locale\en-US.ini
    ├── LICENSE
    ├── THIRD_PARTY_NOTICES.md
    └── README.md
    ```
+4. Restart OBS and add **`+` → `MuteAd Browser (Ad-Block)`**. Manage filters, exceptions, stats, and the Chzzk toggle from **`Tools → MuteAd Settings...`**.
 
-#### ② Portable OBS
-Extract directly into your `obs-studio` folder so `mutead.dll` sits at `obs-studio\plugins\mutead\mutead.dll`.
+---
 
-#### ③ Custom path (`OBS_PLUGINS_PATH`)
-Extract anywhere (e.g., `C:\MuteAd\plugins\mutead\mutead.dll`), open **PowerShell**, and run:
-```powershell
-setx OBS_PLUGINS_PATH C:\MuteAd\plugins
-```
+## 💬 Honest Developer Notes
 
-### Step 3 — Add it in OBS
-1. Restart **OBS Studio**.
-2. Click **`+`** under **Sources** → **`MuteAd Browser (Ad-Block)`** *(Korean UI: `MuteAd 브라우저 (광고 차단)`)*.
-3. Enter your **URL** and you're good to go! 🎉
+1. **WebView2 is closed-source.** Sharing one `UserDataFolder` always spawns a single `Audio Service`, so MuteAd defaults to shared profiles + smart single-feed audio routing, with a one-click **Isolated Audio** checkbox whenever you want a separate volume bar.
+2. **OBS's built-in Qt Interact window struggles with CJK IMEs.** MuteAd keeps compatibility while adding a native Win32 **`Interact (IME)`** window.
+3. **No saved passwords / auto-login by design.** Storing user credentials inside an open-source streaming plugin wasn't a security line worth crossing.
+4. **GPU capture uses `CreateFromVisual` (WGC).** Zero CPU copies and a single GPU `CopyResource` pass into reusable ring textures.
+5. **Real-device tested through `v1.0.0`.** Testing on OBS 33.0.3 caught and fixed blank/black capture (`LWA_ALPHA` → `CreateFromVisual`), minimize-to-`1×1` resizing, WASAPI `FtmBase` activation, config folder creation (`os_mkdirs`), `.ini` quoting truncation, scriptlet (`##+js`) / `$redirect` / `sub_frame` / Service Worker ad leaks, popup input handling, and Chzzk pre-roll/mid-roll ads (`crackle` loader).
+   AI coding tools helped with implementation and debugging, while core design, security boundaries, CI/unit tests, and real OBS log verification were directed and reviewed directly.
 
 ---
 
 ## ❓ FAQ
 
-**Is it really free?**
-Yes—100% free and open-source (`BlueOak-1.0.0`).
+**Q. Is it completely free?**
+Yes! Free and open source under **`BlueOak-1.0.0`**.
 
-**A site looks broken.**
-A filter rule might be too aggressive. Add the domain to **Whitelisted sites**, or temporarily toggle off **Hide ad elements with cosmetic CSS** / **Block ads and trackers**.
+**Q. Does it block Chzzk ads?**
+Yes — **`Use Chzzk ad-removal script (crackle)`** is ON by default under `Tools → MuteAd Settings...`. If Chzzk updates its player and something acts up temporarily, you can toggle it OFF anytime.
 
-**Typing Korean/CJK or logging in acts weird.**
-Use the **`Open Interact Window (IME)`** button inside the source's properties instead of OBS's built-in Interact window.
+**Q. A website looks broken.**
+Add that site's URL (or domain) to the **Allowlist** in `Tools → MuteAd Settings...`, or turn off any recently added custom filter URL.
 
-**Enabling `Use isolated audio` signed me out.**
-Expected! Audio isolation requires a separate WebView2 `UserDataFolder`, so that source starts with a fresh profile.
+**Q. Turning on Isolated Audio logged me out.**
+Expected behavior — isolated audio uses a separate WebView2 `UserDataFolder` profile.
 
-**Does it work on NVIDIA or AMD GPUs?**
-Yes! There is zero vendor-specific code—standard **Direct3D 11 + WGC** works on **NVIDIA GeForce, AMD Radeon, and Intel Iris Xe / Arc**. *(If you're on a dual-GPU laptop and see a black screen, match OBS and WebView2 to the same GPU in Windows Graphics Settings.)*
-
-**It doesn't show up under `+` in OBS.**
-Double-check the folder depth: **`...\plugins\mutead\mutead.dll`** (not nested twice), and confirm the **WebView2 Evergreen Runtime** is installed.
-
-**Will it keep working after future OBS updates?**
-OBS allows plugins built with older SDKs to load on newer OBS versions (only rejecting plugins compiled with a *newer* `major.minor` SDK). MuteAd targets **OBS 33.0.3 SDK** (compatible with both `33.0.x` and `33.1.x`), and installing under `ProgramData\obs-studio\plugins\` prepares you for **`OBS 34.0`**.
+**Q. Does it work on NVIDIA and AMD GPUs?**
+Yes! It uses standard **Direct3D 11 + WGC** with no vendor-specific code (NVIDIA GeForce, AMD Radeon, Intel Iris Xe / Arc). On dual-GPU laptops, make sure OBS and MuteAd run on the same GPU in Windows Graphics Settings.
 
 ---
 
-## ⚡ Performance (Measured)
+## ⚡ Performance
 
 | Metric | Before | After | Notes |
 | --- | --- | --- | --- |
-| Filter startup | **80.1 ms** (`.txt` parse) | **6.1 ms** (binary snapshot restore) | **~13× faster** *(Linux x86_64 release benchmark, 3 default lists, ~150,366 lines, median of 5, snapshot 7,085,336 B)* |
-| `mutead.dll` size | 3,417,600 B | 3,540,992 B | Windows x64 Release CI *(includes cache FFI, audio isolation, and stability fixes)* |
-| Rust unit tests | 20 / 20 | **25 / 25** | `cargo test --workspace --locked` |
+| Filter startup | **80.1 ms** (`.txt` parse) | **6.1 ms** (binary cache) | **~13× faster** *(Linux x86_64 release, 3 default lists ~150,366 lines, median of 5)* |
+| Rust unit tests | 20 / 20 | **All passing** | `cargo test --workspace --locked` *(Windows x64 CI)* |
+
+> Check the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest) for the latest installer and `mutead.dll` file sizes.
 
 ---
 
-## 🔨 Build from Source
+## 📜 Credits & License
 
-Requires: Visual Studio 2022 C++ Build Tools, CMake 3.28+, Rust stable (`x86_64-pc-windows-msvc`), and internet access.
-
-```powershell
-# 1) Rust tests + FFI header check
-cargo test --workspace --locked
-
-# 2) OBS Studio 33.0.3 SDK (same as CI)
-cmake -S <obs-src> -B <obs-build> -G "Visual Studio 17 2022" -A x64 ^
-  -DOBS_CMAKE_VERSION:STRING=3.0.0 -DENABLE_CORE_MODULES=OFF -DENABLE_PLUGINS=OFF ^
-  -DENABLE_FRONTEND=OFF -DENABLE_SCRIPTING=OFF -DENABLE_HEVC=OFF ^
-  -DBUILD_TESTS=OFF -DENABLE_UNIT_TESTS=OFF -DENABLE_TEST_INPUT=OFF
-cmake --build <obs-build> --config Release --target libobs obs-frontend-api --parallel
-cmake --install <obs-build> --config Release --component Development --prefix C:\obs\prefix
-
-# 3) Build & stage MuteAd
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
-  "-DCMAKE_PREFIX_PATH=C:\obs\prefix;<obs-src>\.deps\obs-deps-2026-10-23-x64;<obs-src>\.deps\obs-deps-qt6-2026-10-23-x64"
-cmake --build build --config Release --parallel
-cmake --install build --config Release --prefix staging
-```
-
-Every push triggers `.github/workflows/build-windows.yml` to test, build, and upload the `MuteAd-windows-x64` artifact (a single clean `MuteAd-windows-x64.zip`). GitHub Releases are published manually from the Releases page.
-
----
-
-## 📜 Sources, Licenses & Heartfelt Thanks
-
-> **MuteAd license:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
+> **MuteAd License:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
 >
-> MuteAd does **not** copy, fork, or derive from GPL OBS source code (`obs-browser`, `obs-plugintemplate`, etc.). It is written independently against the public `libobs` plugin API.
+> Independently built against the public `libobs` plugin API — no GPL code from `obs-browser` or `obs-plugintemplate` was copied or forked.
 
 > [!NOTE]
-> **License Notes & Maker's Wish**
-> - **Legal terms:** The unmodified [LICENSE](LICENSE) (`BlueOak-1.0.0`) governs this project. You are free to use, modify, and redistribute it (including privately), with explicit patent protection and a **30-day excuse clause** for missed notices.
-> - **Why I switched:** I started with `0BSD` like my other small tools, but after realizing how much time, trial and error, and hard work went into `MuteAd`, I wanted attribution and that effort to be gently respected. Even so, I didn't want to lock it behind a heavy license, so I chose the plain-language, forgiving **`BlueOak-1.0.0`**.
->
-> **Beyond the license itself, I'd warmly appreciate three small favors:**
-> 1. **Please keep the license notice with copies.** When sharing or redistributing the code, include the `LICENSE` text or a link to `https://blueoakcouncil.org/license/1.0.0`. If it's ever missed by mistake, adding it within **30 days** makes everything completely fine!
-> 2. **Please put it to good use.** Using `MuteAd` in ways that genuinely help streamers, viewers, or developers—making things a little better—means the world to me.
-> 3. **Please feel free to share improvements or test reports.** You're also more than welcome to fork it, improve it, and make it your own! Totally optional, of course, but bug fixes, ideas, or OBS stats from other GPUs (NVIDIA/AMD, Windows 10/11) are always welcome in [Issues](https://github.com/Bitgaram-vtuber/obs-mutead-browser/issues)!
+> **Three quick requests (beyond the legal license):**
+> 1. **Keep attribution & license intact** — accidentally missed it? Just add it within **30 days** and we're completely good!
+> 2. **Use it for good** — anything that genuinely helps streamers, viewers, or developers makes this worth it.
+> 3. **Share feedback or improvements** — GPU test reports (NVIDIA/AMD/Win10–11) and ideas are always welcome in [Issues](https://github.com/Bitgaram-vtuber/obs-mutead-browser/issues)!
 
-### Open-Source & SDK Dependencies
+### Open Source & SDKs
 
 | Component | Version | License | Purpose |
 | --- | --- | --- | --- |
-| **[OBS Studio (`libobs`)](https://github.com/obsproject/obs-studio)** | 33.x | GPL-2.0-or-later | Public plugin API headers & import library |
-| **[Microsoft Edge WebView2 SDK](https://developer.microsoft.com/microsoft-edge/webview2/)** | 1.0.4443.33 | Microsoft Software License Terms | Embeds system WebView2 *(fetched at build time, not committed)* |
-| **[Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)** | System-installed | Microsoft Software License Terms | Windows rendering engine *(not bundled)* |
-| **[`brave/adblock-rust`](https://github.com/brave/adblock-rust)** (`adblock`) | 0.14.0 | MPL-2.0 | Network & cosmetic ad-blocking engine |
-| **[`arc-swap`](https://github.com/vorner/arc-swap)** | 1.7 | MIT OR Apache-2.0 | Lock-free atomic snapshot swap for the global filter engine |
-| **[`serde` / `serde_json`](https://github.com/serde-rs/json)** | 1.x | MIT OR Apache-2.0 | JSON config and FFI struct serialization |
-| **[`cbindgen`](https://github.com/mozilla/cbindgen)** *(build tool only)* | 0.29.4 | MPL-2.0 | Generates `crates/mutead-filter-ffi/include/mutead_filter.h` |
-| **[Inno Setup](https://jrsoftware.org/isinfo.php)** *(build tool only)* | 7.1.1 | Inno Setup License | Builds the optional `MuteAd-windows-x64-setup.exe` easy installer |
-| Transitive Rust crates | locked in `Cargo.lock` | Respective licenses | Linked statically into `mutead_filter_ffi.lib` |
+| **[OBS Studio (`libobs` · `obs-frontend-api`)](https://github.com/obsproject/obs-studio)** | 33.x | GPL-2.0-or-later | Public plugin & frontend menu API |
+| **[Microsoft Edge WebView2 SDK / Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)** | 1.0.4443.33 / system | Microsoft Software License Terms | Embedded system browser *(runtime not bundled)* |
+| **[`brave/adblock-rust`](https://github.com/brave/adblock-rust)** | 0.14.0 | MPL-2.0 | Network, cosmetic & scriptlet ad-blocking engine |
+| **[`arc-swap`](https://github.com/vorner/arc-swap)** | 1.7 | MIT OR Apache-2.0 | Lock-free engine snapshot swaps |
+| **[`serde` / `serde_json`](https://github.com/serde-rs/json)** | 1.x | MIT OR Apache-2.0 | JSON config, stats & FFI serialization |
+| **[`cbindgen`](https://github.com/mozilla/cbindgen)** *(build tool)* | 0.29.4 | MPL-2.0 | Generates `mutead_filter.h` |
+| **[Inno Setup](https://jrsoftware.org/isinfo.php)** *(build tool)* | 7.1.1 | Inno Setup License | Windows `.exe` installer |
 
-### Runtime Filter List Sources *(never bundled)*
+### Runtime-Fetched Lists & Scripts (Not Bundled)
 
-MuteAd does **not** bundle or redistribute filter lists. They are downloaded at runtime from their official upstream URLs and cached under `%LocalAppData%\MuteAd\filter-cache\`, remaining under their own licenses and terms:
+MuteAd never bundles or redistributes these lists — it fetches them directly from their official sources at runtime and caches them locally under each project's original license:
 
-| List | Default | Upstream | URL |
+| Item | Default | Source | Official URL |
 | --- | --- | --- | --- |
-| **filterslists-KO Unified** | ON (default) | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt` |
+| **filterslists-KO Unified** | ON | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt` |
 | **filterslists-KO Standard** | OFF | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin.txt` |
 | **filterslists-KO Classic** | OFF | [`@filteringdev/filterslists-ko`](https://www.npmjs.com/package/@filteringdev/filterslists-ko) | `https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-classic.txt` |
+| **crackle (Chzzk script)** | ON | [`FilteringDev/crackle`](https://github.com/FilteringDev/crackle) *(MPL-2.0)* | `https://cdn.jsdelivr.net/npm/@filteringdev/crackle@latest/dist/crackle.user.js` |
 | **EasyList** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easylist.txt` |
 | **EasyPrivacy** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easyprivacy.txt` |
 | **uBlock Filters / Badware** | OFF | [uBlock Origin (`uAssets`)](https://github.com/uBlockOrigin/uAssets) | `https://ublockorigin.github.io/uAssets/filters/badware.txt` |
 
-*(Unified, Standard and Classic are mutually exclusive choices. The default is **Unified**, which per the [official docs](https://github.com/FilteringDev/filterslists-KO) adds countermeasures for major global sites such as YouTube on top of the Standard rules. For offline first launches, only a tiny self-authored fallback list in `crates/mutead-filter-core/src/scripts.rs` is used.)*
+### Thank You 🙏
+Huge thanks to **OBS Project**, **Brave (`adblock-rust`)**, **FilteringDev (`filterslists-KO` & `crackle`)**, **EasyList / EasyPrivacy**, **uBlock Origin (`uAssets`)**, the **Rust ecosystem**, **Inno Setup (Jordan Russell & Martijn Laan)**, the **Microsoft Edge WebView2 team**, **GitHub Actions**, and every streamer who tries MuteAd and shares feedback!
 
-### Heartfelt Thanks 🙏
+- **Related discussion:** [OBS Forum — Adblock on Browser Source (2016–2022)](https://obsproject.com/forum/threads/adblock-on-browser-source.60222/)
+- **Trademarks:** OBS Studio, Microsoft Edge, and WebView2 are trademarks of their respective owners. MuteAd is not affiliated with or endorsed by the OBS Project or Microsoft.
 
-- **OBS Project & contributors** — thank you for keeping a free, open streaming platform alive for creators everywhere.
-- **Brave (`adblock-rust`) team & contributors** — thank you for sharing such a fast, reliable Rust filtering engine.
-- **`@filteringdev/filterslists-ko` maintainers & contributors** — thank you for keeping Korean web filtering sharp and up to date.
-- **EasyList & EasyPrivacy authors & contributors** — thank you for years of making the web cleaner and safer.
-- **uBlock Origin (`uAssets`) maintainers & contributors** — thank you for protecting users from malicious and shady domains.
-- **`arc-swap`, `serde`, `serde_json`, `cbindgen`, and the Rust ecosystem** — thank you for rock-solid building blocks.
-- **Jordan Russell & Martijn Laan (Inno Setup)** — thank you for a free, polished installer builder that lets MuteAd install with just a few clicks.
-- **Microsoft Edge WebView2, DirectComposition, WGC & WASAPI teams** — thank you for platform APIs that made a lightweight design possible without bundling Chromium.
-- **GitHub & GitHub Actions** — thank you for running Windows x64 builds and tests on every push.
-- **Every streamer and user who tries MuteAd** — thank you for every bug report, idea, kind word, or star!
-
-### Reference & Trademarks
-
-- **Public discussion referenced:** [OBS Official Forum — Adblock on Browser Source (2016–2022)](https://obsproject.com/forum/threads/adblock-on-browser-source.60222/)
-- **Trademarks:** OBS Studio, Microsoft Edge, and WebView2 are trademarks of their respective owners. This project is not affiliated with or endorsed by the OBS Project or Microsoft.
-
-Docs: [ARCHITECTURE.md](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSE](LICENSE) · [한국어 README](README.md)
+See also: [ARCHITECTURE.md](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSE](LICENSE) · [한국어 README](README.md)
