@@ -285,7 +285,7 @@ Per OBS's [Legacy Plugin Developer Info](https://obsproject.com/kb/legacy-plugin
 ## ❓ FAQ
 
 **Q. Is it completely free?**
-Yes! Free and open source under **`BlueOak-1.0.0`**.
+Yes! Free and open source under **`BlueOak-1.0.0 OR GPL-2.0-or-later`**.
 
 **Q. Does it block Chzzk ads?**
 Yes — **`Use Chzzk ad-removal script (crackle)`** is ON by default under `Tools → MuteAd Settings...`. If Chzzk updates its player and something acts up temporarily, you can toggle it OFF anytime.
@@ -314,7 +314,11 @@ Yes! It uses standard **Direct3D 11 + WGC** with no vendor-specific code (NVIDIA
 
 ## 📜 Credits & License
 
-> **MuteAd License:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
+> **MuteAd License (Dual-Licensed):** **`BlueOak-1.0.0 OR GPL-2.0-or-later`** (`Copyright (c) 2026 Bitgaram`)
+> - **Standalone code & general use:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)**
+> - **OBS Studio (`libobs`) plugin linking & binary distribution:** **[GNU GPL v2.0 or later (GPL-2.0-or-later)](LICENSE-GPL-2.0-or-later)**
+>
+> *Kept **`BlueOak-1.0.0`** as the friendly, easy-to-read default, while also offering **`GPL-2.0-or-later`** for smooth compatibility with OBS Studio (`libobs`).*
 >
 > Independently built against the public `libobs` plugin API — no GPL code from `obs-browser` or `obs-plugintemplate` was copied or forked.
 
