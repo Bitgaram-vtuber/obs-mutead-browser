@@ -674,6 +674,14 @@ pub extern "C" fn mutead_normalize_domain(input: *const c_char) -> *mut c_char {
     })
 }
 
+/// Returns a JSON status document for the bundled scriptlet/redirect resources:
+/// `{count, parse_error, has_trusted_replace_xhr_response, ...}`. Free with
+/// [`mutead_string_free`].
+#[no_mangle]
+pub extern "C" fn mutead_resources_status_json() -> *mut c_char {
+    run_string(|| Some(mutead_filter_core::engine::bundled_resources_status_json()))
+}
+
 #[derive(Serialize)]
 struct BuiltinListDto {
     key: &'static str,

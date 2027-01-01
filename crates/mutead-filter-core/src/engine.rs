@@ -5,9 +5,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use adblock::lists::{FilterSet, ParseOptions};
+use adblock::lists::{FilterFormat, FilterSet, ParseOptions, RuleTypes};
 use adblock::request::Request;
-use adblock::resources::Resource;
+use adblock::resources::{PermissionMask, Resource};
 use adblock::Engine;
 use arc_swap::ArcSwap;
 use serde::Serialize;
@@ -88,14 +88,108 @@ const MAX_SCRIPTLET_CACHE_ENTRIES: usize = 128;
 /// offline (subset of brave/adblock-rust `data/brave/brave-resources.json`, MPL-2.0).
 const BUNDLED_RESOURCES_JSON: &str = include_str!("../resources/mutead-resources.json");
 
+struct BundledResources {
+    resources: Vec<Resource>,
+    parse_error: Option<String>,
+}
+
+fn bundled_data() -> &'static BundledResources {
+    static DATA: OnceLock<BundledResources> = OnceLock::new();
+    DATA.get_or_init(|| match serde_json::from_str::<Vec<Resource>>(BUNDLED_RESOURCES_JSON) {
+        Ok(resources) => BundledResources {
+            resources,
+            parse_error: None,
+        },
+        Err(error) => {
+            let message = error.to_string();
+            eprintln!("MuteAd: bundled scriptlet resources JSON parse error: {message}");
+            BundledResources {
+                resources: Vec::new(),
+                parse_error: Some(message),
+            }
+        }
+    })
+}
+
 fn bundled_resources() -> &'static [Resource] {
-    static RESOURCES: OnceLock<Vec<Resource>> = OnceLock::new();
-    RESOURCES.get_or_init(|| serde_json::from_str(BUNDLED_RESOURCES_JSON).unwrap_or_default())
+    &bundled_data().resources
 }
 
 /// Number of bundled scriptlet/redirect resources available to the engine.
 pub fn bundled_resource_count() -> usize {
     bundled_resources().len()
+}
+
+/// Status of the bundled resources for startup logging: counts, JSON parse error (if any)
+/// and presence of key scriptlet/redirect resources.
+pub fn bundled_resources_status_json() -> String {
+    let resources = bundled_resources();
+    let has = |name: &str| resources.iter().any(|resource| resource.name == name);
+    serde_json::json!({
+        "count": resources.len(),
+        "parse_error": bundled_data().parse_error.clone().unwrap_or_default(),
+        "has_trusted_replace_xhr_response": has("trusted-replace-xhr-response.js") as u8,
+        "has_trusted_replace_fetch_response": has("trusted-replace-fetch-response.js") as u8,
+        "has_trusted_set_constant": has("trusted-set-constant.js") as u8,
+        "has_noop_js": has("noop.js") as u8,
+    })
+    .to_string()
+}
+
+/// Built-in lists are curated by this project (filterslists-KO, EasyList, EasyPrivacy,
+/// uBlock Badware, offline fallback). They are allowed all scriptlet permission bits so
+/// `trusted-*` scriptlets are not filtered out. User-supplied lists/rules use the default
+/// (zero) permission mask below.
+fn trusted_parse_options() -> ParseOptions {
+    ParseOptions {
+        format: FilterFormat::Standard,
+        rule_types: RuleTypes::All,
+        permissions: PermissionMask::from_bits(0xFF),
+    }
+}
+
+/// User-supplied filter URLs and custom rules get no privileged scriptlet permissions.
+fn user_parse_options() -> ParseOptions {
+    ParseOptions::default()
+}
+
+/// adblock-rust 0.14 does not parse uBO `#$?#selector { remove: true; }` procedural cosmetic
+/// rules (they are silently dropped). Rewrite simple remove-style rules to standard
+/// `##selector` hide rules so pages like chzzk.naver.com still hide those elements.
+fn normalize_procedural_remove_rules(text: &str) -> String {
+    if !text.contains("#$?#") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + 64);
+    for line in text.lines() {
+        if let Some(idx) = line.find("#$?#") {
+            let after = &line[idx + 4..];
+            if let Some(open) = after.rfind('{') {
+                let action = after[open + 1..].trim().trim_end_matches('}').trim();
+                let selector = after[..open].trim();
+                if action.starts_with("remove")
+                    && !selector.is_empty()
+                    && !selector.contains(":matches-css")
+                    && !selector.contains(":matches-path")
+                    && !selector.contains(":remove")
+                {
+                    out.push_str(&line[..idx]);
+                    out.push_str("##");
+                    out.push_str(selector);
+                    out.push('\n');
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+fn add_list(set: &mut FilterSet, text: &str, options: ParseOptions) {
+    let normalized = normalize_procedural_remove_rules(text);
+    set.add_filter_list(normalized, options);
 }
 
 fn with_resources(mut engine: Engine) -> Engine {
@@ -133,7 +227,7 @@ fn build_engine(config: &FilterConfig, texts: &BTreeMap<String, String>) -> (Eng
         for key in selected_builtin_keys(config) {
             if let Some(text) = texts.get(key) {
                 if !text.trim().is_empty() {
-                    set.add_filter_list(text.clone(), ParseOptions::default());
+                    add_list(&mut set, text, trusted_parse_options());
                     active.push(key.to_string());
                 }
             }
@@ -141,17 +235,17 @@ fn build_engine(config: &FilterConfig, texts: &BTreeMap<String, String>) -> (Eng
         for url in &config.custom_urls {
             if let Some(text) = texts.get(url) {
                 if !text.trim().is_empty() {
-                    set.add_filter_list(text.clone(), ParseOptions::default());
+                    add_list(&mut set, text, user_parse_options());
                     active.push(url.clone());
                 }
             }
         }
         let custom_block = build_custom_rules_block(&config.custom_rules);
         if !custom_block.is_empty() {
-            set.add_filter_list(custom_block, ParseOptions::default());
+            add_list(&mut set, &custom_block, user_parse_options());
             active.push("custom-rules".to_string());
         }
-        set.add_filter_list(FALLBACK_RULES.to_string(), ParseOptions::default());
+        add_list(&mut set, FALLBACK_RULES, trusted_parse_options());
         active.push("mutead-fallback".to_string());
     }
 

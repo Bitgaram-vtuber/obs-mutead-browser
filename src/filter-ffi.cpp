@@ -224,6 +224,11 @@ std::string NormalizeDomainEntry(const std::string &raw)
 	return TakeOwnedString(mutead_normalize_domain(raw.c_str()));
 }
 
+std::string ResourcesStatusJson()
+{
+	return TakeOwnedString(mutead_resources_status_json());
+}
+
 uint32_t AbiVersion()
 {
 	return mutead_abi_version();

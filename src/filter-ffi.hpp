@@ -63,6 +63,7 @@ private:
 std::vector<BuiltinFilterList> LoadBuiltinLists();
 std::string RealtimeHookScript();
 std::string NormalizeDomainEntry(const std::string &raw);
+std::string ResourcesStatusJson();
 uint32_t AbiVersion();
 
 } // namespace mutead

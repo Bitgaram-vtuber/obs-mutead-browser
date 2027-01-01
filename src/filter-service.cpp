@@ -582,6 +582,26 @@ void FilterService::Start()
 		Log(LOG_ERROR, "내장 필터 목록 카탈로그를 불러오지 못했습니다");
 	}
 
+	{
+		const std::string status = ResourcesStatusJson();
+		std::string parse_error;
+		ExtractJsonStringField(status, "parse_error", parse_error);
+		int count = 0;
+		int has_xhr = 0;
+		int has_fetch = 0;
+		int has_set_constant = 0;
+		int has_noop = 0;
+		ExtractJsonIntField(status, "count", count);
+		ExtractJsonIntField(status, "has_trusted_replace_xhr_response", has_xhr);
+		ExtractJsonIntField(status, "has_trusted_replace_fetch_response", has_fetch);
+		ExtractJsonIntField(status, "has_trusted_set_constant", has_set_constant);
+		ExtractJsonIntField(status, "has_noop_js", has_noop);
+		if (!parse_error.empty())
+			Log(LOG_WARNING, "MuteAd: 내장 scriptlet 리소스 JSON 파싱 오류: %s", parse_error.c_str());
+		Log(LOG_INFO,
+		    "MuteAd: 내장 scriptlet 리소스 %d개 로드 (trusted-replace-xhr-response=%d, trusted-replace-fetch-response=%d, trusted-set-constant=%d, noop.js=%d)",
+		    count, has_xhr, has_fetch, has_set_constant, has_noop);
+	}
 	Log(LOG_INFO, "MuteAd 필터 엔진 ABI v%u, Rust 코어 초기화", AbiVersion());
 
 	// Load every cached built-in list regardless of the current selection so switching

@@ -564,6 +564,10 @@ mod tests {
         assert!(script.contains("setConstant") || script.contains("set-constant"));
         assert!(script.contains("adBlockFlag"));
         assert!(script.starts_with("(function()"));
+        // Wrapper must not force strict mode, must guard errors, and expose the execution flag.
+        assert!(!script.contains("'use strict'"));
+        assert!(script.contains("__muteadScriptletLoaded"));
+        assert!(script.contains("console.warn"));
         // Unrelated hosts get nothing.
         assert!(engine.injected_script("https://other.test/").is_none());
         // Whitelisted host (including pasted full URL normalized to domain) gets nothing.
@@ -613,6 +617,119 @@ mod tests {
             "GET",
         );
         assert!(!main.blocked);
+    }
+
+    #[test]
+    fn bundled_resources_status_reports_key_scriptlets() {
+        let status: serde_json::Value =
+            serde_json::from_str(&engine::bundled_resources_status_json()).unwrap();
+        assert_eq!(status["count"], engine::bundled_resource_count());
+        assert_eq!(status["parse_error"], "");
+        assert_eq!(status["has_trusted_replace_xhr_response"], 1);
+        assert_eq!(status["has_trusted_replace_fetch_response"], 1);
+        assert_eq!(status["has_trusted_set_constant"], 1);
+        assert_eq!(status["has_noop_js"], 1);
+        assert!(status["count"].as_u64().unwrap() >= 150);
+    }
+
+    #[test]
+    fn chzzk_naver_rules_from_latest_unified_list() {
+        // Excerpt extracted from the latest filterslists-KO Unified list
+        // (https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-unified.txt)
+        // on 2027-01-01: chzzk/naver ad hosts, GLAD redirects, scriptlet and cosmetic rules.
+        const CHZZK_RULES: &str = r#"! chzzk.naver.com
+||veta.naver.com^
+##iframe[src*="veta.naver.com/fxshow?"]
+||ssl.pstatic.net/tveta/libs/
+||ssl.pstatic.net/tveta/libs/glad/prod/gfp-core.js$script,domain=m.cafe.naver.com,redirect=noop.js
+||ssl.pstatic.net/tveta/libs/glad/prod/gfp-core.js$script,domain=m.search.naver.com,redirect=noop.js
+||ssl.pstatic.net/tveta/libs/ssp-video/prod/ssp.web.sdk_$script,redirect=noop.js,domain=m.sports.naver.com
+chzzk.naver.com###layout-body > div[class^="_container_"] > div[class^="_section_"] > section[class^="_container_"] > div[class^="_list_"] > .flicking-viewport > .flicking-camera > div[class^="_item_"]:has(> a[href^="https://mkt.naver.com/"])
+chzzk.naver.com#$?#.webplayer-internal-core-shadow > .wpc-pos-abs { remove: true; }
+chzzk.naver.com##+js(trusted-set-local-storage-item, homeSkinCollapsedUntil, 9999999999999)
+"#;
+        let engine = SharedEngine::new();
+        let mut config = FilterConfig::default();
+        config.easylist = false;
+        config.easyprivacy = false;
+        engine.configure(config).unwrap();
+        engine.set_list_text("filterslists-ko-unified", CHZZK_RULES).unwrap();
+        engine.rebuild().unwrap();
+
+        // 1) trusted-* scriptlet from the built-in list must be injected.
+        let script = engine
+            .injected_script("https://chzzk.naver.com/")
+            .expect("chzzk scriptlet expected");
+        assert!(script.contains("trustedSetLocalStorageItem"));
+        assert!(script.contains("homeSkinCollapsedUntil"));
+        assert!(!script.contains("'use strict'"));
+
+        // 2) veta ads are blocked, including iframe/script/xhr types.
+        for rtype in ["script", "xmlhttprequest", "sub_frame"] {
+            let outcome = engine.check_request(
+                "https://nam.veta.naver.com/fxshow?x=1",
+                "https://chzzk.naver.com/",
+                rtype,
+                "GET",
+            );
+            assert!(outcome.blocked, "nam.veta.naver.com must be blocked for {rtype}");
+        }
+
+        // 3) GLAD SDK path is blocked on chzzk (generic pstatic tveta rule).
+        let gfp_chzzk = engine.check_request(
+            "https://ssl.pstatic.net/tveta/libs/glad/prod/gfp-core.js",
+            "https://chzzk.naver.com/",
+            "script",
+            "GET",
+        );
+        assert!(gfp_chzzk.blocked);
+        assert!(gfp_chzzk.redirect.is_none());
+
+        // 4) Domain-specific $redirect=noop.js rules return a data: URL redirect body.
+        let gfp_naver = engine.check_request(
+            "https://ssl.pstatic.net/tveta/libs/glad/prod/gfp-core.js",
+            "https://m.search.naver.com/search",
+            "script",
+            "GET",
+        );
+        assert!(gfp_naver.blocked);
+        assert!(gfp_naver
+            .redirect
+            .as_deref()
+            .is_some_and(|r| r.starts_with("data:application/javascript;base64,")));
+
+        let ssp_naver = engine.check_request(
+            "https://ssl.pstatic.net/tveta/libs/ssp-video/prod/ssp.web.sdk_1.js",
+            "https://m.sports.naver.com/",
+            "script",
+            "GET",
+        );
+        assert!(ssp_naver.blocked);
+        assert!(ssp_naver
+            .redirect
+            .as_deref()
+            .is_some_and(|r| r.starts_with("data:application/javascript;base64,")));
+
+        // 5) Cosmetic CSS includes both the :has banner selector and the procedural
+        // $#?# ... { remove: true; } rule rewritten to a standard hide selector.
+        let cosmetic = engine
+            .cosmetic_script("https://chzzk.naver.com/")
+            .expect("chzzk cosmetic css expected");
+        assert!(cosmetic.contains("_item_"));
+        assert!(cosmetic.contains("webplayer-internal-core-shadow"));
+        assert!(cosmetic.contains("veta.naver.com/fxshow"));
+
+        // 6) A user-supplied list cannot gain permissions; default ParseOptions keep
+        // user lists restricted while built-in lists grant all resource permission bits.
+        let mut user_engine = SharedEngine::new();
+        let mut cfg = FilterConfig::default();
+        cfg.easylist = false;
+        cfg.easyprivacy = false;
+        cfg.custom_rules = vec!["example.com##+js(set-constant, testFlag, true)".to_string()];
+        user_engine.configure(cfg).unwrap();
+        assert!(user_engine
+            .injected_script("https://example.com/")
+            .is_some());
     }
 
     #[test]

@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <new>
 #include <mutex>
@@ -53,6 +54,8 @@ constexpr UINT_PTR kDeferredMouseTimerId = 1;
 constexpr UINT kDeferredMouseDelayMs = 80;
 constexpr UINT_PTR kInteractionTimerId = 2;
 constexpr UINT_PTR kPopupCloseTimerId = 3;
+constexpr UINT_PTR kScriptletNavTimerId = 4;
+constexpr UINT kScriptletNavTimeoutMs = 2000;
 constexpr UINT kPopupCloseFallbackMs = 400;
 constexpr uint64_t kBackspaceClickGuardMs = 150;
 constexpr uint32_t kMaxRecoveriesPerWindow = 3;
@@ -258,6 +261,68 @@ bool Base64Decode(const std::string &input, std::string &out)
 	return true;
 }
 
+bool IsNaverChzzkAdDiagnosticUrl(const std::string &url)
+{
+	std::string lower = url;
+	for (char &c : lower)
+		c = static_cast<char>((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c);
+	static const char *const kAdKeywords[] = {
+		"veta", "gfp", "glad", "/vas", "vas_", "adfit", "pagead", "doubleclick", "googlesyndication",
+		"/ads/", "ads.", "banner", "preroll", "midroll", "vast", "vmap",
+	};
+	for (const char *keyword : kAdKeywords) {
+		if (lower.find(keyword) != std::string::npos)
+			return true;
+	}
+	const bool naver = lower.find("chzzk.naver.com") != std::string::npos ||
+			   lower.find("naver.com") != std::string::npos;
+	if (naver) {
+		static const char *const kNaverAdKeywords[] = {"/ad", "ad_", "_ad", "advert"};
+		for (const char *keyword : kNaverAdKeywords) {
+			if (lower.find(keyword) != std::string::npos)
+				return true;
+		}
+	}
+	return false;
+}
+
+std::string HostPathSummary(const std::string &url)
+{
+	const size_t end = url.find_first_of("?#");
+	std::string clean = end == std::string::npos ? url : url.substr(0, end);
+	const size_t scheme = clean.find("://");
+	if (scheme != std::string::npos) {
+		const size_t host_start = scheme + 3;
+		const size_t path = clean.find('/', host_start);
+		clean = path == std::string::npos ? clean.substr(host_start)
+						  : clean.substr(host_start, path - host_start) + clean.substr(path);
+	}
+	if (clean.size() > 110)
+		clean.resize(110);
+	return clean;
+}
+
+bool IsNoop200BlockableType(const char *type)
+{
+	if (!type)
+		return false;
+	return strcmp(type, "script") == 0 || strcmp(type, "stylesheet") == 0 || strcmp(type, "image") == 0 ||
+	       strcmp(type, "xmlhttprequest") == 0 || strcmp(type, "ping") == 0 || strcmp(type, "other") == 0;
+}
+
+std::string NoopContentTypeFor(const char *type)
+{
+	if (!type)
+		return "text/plain";
+	if (strcmp(type, "script") == 0)
+		return "application/javascript";
+	if (strcmp(type, "stylesheet") == 0)
+		return "text/css";
+	if (strcmp(type, "image") == 0)
+		return "image/gif";
+	return "text/plain";
+}
+
 // Parses an adblock-rust redirect data URL (`data:<mime>;base64,<payload>`).
 bool ParseDataUrl(const std::string &data_url, std::string &mime, std::string &body)
 {
@@ -369,6 +434,8 @@ struct Session {
 	std::string scriptlet_script;
 	std::wstring scriptlet_script_id;
 	uint64_t scriptlet_seq = 0;
+	bool pending_initial_navigation = false;
+	bool scriptlet_exec_check_sent = false;
 
 	// Desired/current state.
 	std::string desired_url;
@@ -732,6 +799,7 @@ struct WebViewRuntime::Impl {
 	std::wstring realtime_hook_js;
 	std::map<std::wstring, std::unique_ptr<EnvSlot>> envs;
 	std::map<uint64_t, std::unique_ptr<Session>> sessions;
+	int ad_diag_logs = 0;
 
 	static LRESULT CALLBACK TaskWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 	{
@@ -792,6 +860,9 @@ struct WebViewRuntime::Impl {
 	void InjectPageCss(uint64_t id, bool force = false);
 	void UpdateScriptletForUrl(Session *session, const std::string &url, bool force = false);
 	void RemoveScriptletScript(Session *session);
+	void BeginInitialNavigationWithScriptlet(Session *session, const std::string &url, const std::string &script);
+	void CompletePendingNavigation(Session *session, uint64_t seq, const char *reason);
+	void VerifyScriptletExecution(Session *session);
 	bool HandlePopupShortcut(const MSG &msg);
 	void EvaluateSleep(Session *session);
 	void ResetRecovery(Session *session);
@@ -866,6 +937,12 @@ LRESULT CALLBACK WebViewRuntime::Impl::HostWndProc(HWND hwnd, UINT message, WPAR
 					session->interaction_wake_until = 0;
 				ctx->impl->EvaluateSleep(session);
 				ctx->impl->ArmWakeTimer(session);
+				return 0;
+			}
+			if (wparam == kScriptletNavTimerId) {
+				KillTimer(hwnd, kScriptletNavTimerId);
+				if (session->pending_initial_navigation)
+					ctx->impl->CompletePendingNavigation(session, session->scriptlet_seq, "timeout");
 				return 0;
 			}
 		}
@@ -1342,6 +1419,8 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	DestroyPopupWindowOnly(&session);
 	KillTimer(session.host_window, kDeferredMouseTimerId);
 	KillTimer(session.host_window, kInteractionTimerId);
+	KillTimer(session.host_window, kScriptletNavTimerId);
+	session.pending_initial_navigation = false;
 	session.pending_mouse.clear();
 	session.pressed_keys.clear();
 
@@ -1560,11 +1639,16 @@ void WebViewRuntime::Impl::OnControllerCreated(uint64_t id, HRESULT result,
 	session->controller_ready = true;
 	session->shared->page_loaded.store(false);
 	RecomputeAudioOwners();
-	// Register the page's scriptlets before the first navigation so they run before any
-	// page script (required for YouTube player initialization).
-	UpdateScriptletForUrl(session, session->desired_url, true);
-
-	session->webview->Navigate(NavigableUrlOrBlank(session->desired_url).c_str());
+	// Register the page's scriptlets BEFORE the first Navigate and wait for WebView2's
+	// AddScriptToExecuteOnDocumentCreated completion (with a short timeout fallback) so the
+	// scriptlet always runs before any page script on the initial document.
+	const std::string initial_script = FilterService::Instance().ffi().InjectedScript(session->desired_url);
+	if (initial_script.empty()) {
+		UpdateScriptletForUrl(session, session->desired_url, true);
+		session->webview->Navigate(NavigableUrlOrBlank(session->desired_url).c_str());
+	} else {
+		BeginInitialNavigationWithScriptlet(session, session->desired_url, initial_script);
+	}
 	EvaluateSleep(session);
 }
 
@@ -1604,6 +1688,8 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 	session->scriptlet_url.clear();
 	session->scriptlet_script.clear();
 	session->scriptlet_script_id.clear();
+	session->pending_initial_navigation = false;
+	session->scriptlet_exec_check_sent = false;
 	if (session->shared) {
 		session->shared->page_loaded.store(false);
 		session->shared->audio_playing.store(false);
@@ -1937,56 +2023,93 @@ void WebViewRuntime::Impl::OnWebResourceRequested(uint64_t id, ICoreWebView2WebR
 
 	FilterService &service = FilterService::Instance();
 	const RequestDecision decision = service.ffi().CheckRequest(url, source_url, type, method_text);
-	if (!decision.blocked)
+	const bool naver_chzzk_page = url.find("chzzk.naver.com") != std::string::npos ||
+				      url.find("naver.com") != std::string::npos;
+	const bool diagnostic = IsNaverChzzkAdDiagnosticUrl(url) || (decision.blocked && naver_chzzk_page);
+	if (!decision.blocked) {
+		if (diagnostic && ad_diag_logs < 30) {
+			++ad_diag_logs;
+			Log(LOG_INFO, "MuteAd: [naver-ad-diag] %s %s [%s] source=%s -> pass", method_text,
+			    HostPathSummary(url).c_str(), type, HostFromUrlForLog(source_url).c_str());
+		}
 		return;
+	}
+
+	auto make_stream = [](const std::string &body) -> IStream * {
+		IStream *stream = SHCreateMemStream(body.empty() ? nullptr : reinterpret_cast<const BYTE *>(body.data()),
+						    static_cast<UINT>(body.size()));
+		if (!stream) {
+			HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, body.empty() ? 1 : body.size());
+			if (memory) {
+				if (!body.empty()) {
+					if (void *ptr = GlobalLock(memory)) {
+						memcpy(ptr, body.data(), body.size());
+						GlobalUnlock(memory);
+					}
+				}
+				CreateStreamOnHGlobal(memory, TRUE, &stream);
+			}
+		}
+		return stream;
+	};
+	auto put_200_response = [&](const std::string &mime, const std::string &body) -> bool {
+		IStream *stream = make_stream(body);
+		if (!stream)
+			return false;
+		const std::wstring headers =
+			L"Content-Type: " + Utf8ToWide(mime) +
+			L"\r\nAccess-Control-Allow-Origin: *\r\n"
+			L"Cross-Origin-Resource-Policy: cross-origin\r\nCache-Control: no-store\r\n";
+		ComPtr<ICoreWebView2WebResourceResponse> created;
+		const HRESULT hr = session->env_ref->CreateWebResourceResponse(stream, 200, L"OK", headers.c_str(),
+										created.GetAddressOf());
+		stream->Release();
+		if (SUCCEEDED(hr) && created) {
+			args->put_Response(created.Get());
+			return true;
+		}
+		return false;
+	};
 
 	ComPtr<ICoreWebView2WebResourceResponse> response;
-	bool redirected = false;
+	const char *mode = "block403";
+	bool responded = false;
 	if (!decision.redirect.empty()) {
 		// adblock-rust resolved a $redirect/$redirect-rule resource to a data: URL (empty JS,
 		// empty CSS, 1x1 GIF, ...). Return it as a 200 OK response instead of a 403 so
 		// anti-adblock scripts see a plausible resource and retry loops are reduced.
 		std::string mime;
 		std::string body;
-		if (ParseDataUrl(decision.redirect, mime, body)) {
-			IStream *stream = SHCreateMemStream(reinterpret_cast<const BYTE *>(body.data()),
-							    static_cast<UINT>(body.size()));
-			if (!stream) {
-				HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, body.empty() ? 1 : body.size());
-				if (memory) {
-					if (!body.empty()) {
-						if (void *ptr = GlobalLock(memory)) {
-							memcpy(ptr, body.data(), body.size());
-							GlobalUnlock(memory);
-						}
-					}
-					CreateStreamOnHGlobal(memory, TRUE, &stream);
-				}
-			}
-			if (stream) {
-				const std::wstring headers =
-					L"Content-Type: " + Utf8ToWide(mime) +
-					L"\r\nAccess-Control-Allow-Origin: *\r\n"
-					L"Cross-Origin-Resource-Policy: cross-origin\r\nCache-Control: no-store\r\n";
-				const HRESULT hr = session->env_ref->CreateWebResourceResponse(
-					stream, 200, L"OK", headers.c_str(), response.GetAddressOf());
-				stream->Release();
-				if (SUCCEEDED(hr) && response) {
-					args->put_Response(response.Get());
-					redirected = true;
-				}
-			}
-		}
-		if (!redirected) {
-			Log(LOG_DEBUG, "MuteAd: redirect 리소스 해석 실패, 403으로 대체");
+		if (ParseDataUrl(decision.redirect, mime, body) && put_200_response(mime, body)) {
+			responded = true;
+			mode = "redirect200";
+		} else {
+			Log(LOG_DEBUG, "MuteAd: redirect 리소스 해석 실패, 다른 응답으로 대체");
 		}
 	}
-	if (!redirected) {
-		response.Reset();
+	if (!responded && IsNoop200BlockableType(type)) {
+		// No $redirect resource matched: answer non-document ad requests with a harmless
+		// 200 no-op body (empty JS/CSS, 1x1 GIF for images, empty text for XHR/ping) instead
+		// of an easily detected 403. Top-level documents still receive 403.
+		std::string body;
+		if (strcmp(type, "image") == 0)
+			Base64Decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", body);
+		if (put_200_response(NoopContentTypeFor(type), body)) {
+			responded = true;
+			mode = "noop200";
+		}
+	}
+	if (!responded) {
 		const HRESULT hr = session->env_ref->CreateWebResourceResponse(
 			nullptr, 403, L"Blocked by MuteAd", L"Content-Type: text/plain\r\n", response.GetAddressOf());
 		if (SUCCEEDED(hr) && response)
 			args->put_Response(response.Get());
+	}
+
+	if (diagnostic && ad_diag_logs < 30) {
+		++ad_diag_logs;
+		Log(LOG_INFO, "MuteAd: [naver-ad-diag] %s %s [%s] source=%s -> %s", method_text,
+		    HostPathSummary(url).c_str(), type, HostFromUrlForLog(source_url).c_str(), mode);
 	}
 
 	const uint64_t count = session->shared->blocked_requests.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -1994,8 +2117,8 @@ void WebViewRuntime::Impl::OnWebResourceRequested(uint64_t id, ICoreWebView2WebR
 	// Formatting a log line on every blocked request costs more than the match itself; only
 	// log the first few requests and periodic summaries.
 	if (count <= 5 || count % 100 == 0)
-		Log(LOG_DEBUG, "MuteAd: 차단 #%llu [%s%s] %s", static_cast<unsigned long long>(count), type,
-		    redirected ? ",redirect" : "", url.c_str());
+		Log(LOG_DEBUG, "MuteAd: 차단 #%llu [%s,%s] %s", static_cast<unsigned long long>(count), type, mode,
+		    url.c_str());
 }
 
 void WebViewRuntime::Impl::OnNewWindowRequested(uint64_t id, ICoreWebView2NewWindowRequestedEventArgs *args)
@@ -2280,6 +2403,7 @@ void WebViewRuntime::Impl::OnNavigationStarting(uint64_t id, ICoreWebView2Naviga
 	session->cosmetic_script.clear();
 	session->cosmetic_sent.clear();
 	session->custom_css_sent.clear();
+	session->scriptlet_exec_check_sent = false;
 	UpdateScriptletForUrl(session, session->current_url);
 	RecomputeAudioOwners();
 }
@@ -2296,6 +2420,7 @@ void WebViewRuntime::Impl::OnNavigationCompleted(uint64_t id, ICoreWebView2Navig
 		ResetRecovery(session);
 	UpdateScriptletForUrl(session, session->current_url);
 	InjectPageCss(id);
+	VerifyScriptletExecution(session);
 	EvaluateSleep(session);
 }
 
@@ -2307,6 +2432,91 @@ void WebViewRuntime::Impl::RemoveScriptletScript(Session *session)
 	session->scriptlet_script_id.clear();
 	if (!script_id.empty() && session->webview)
 		session->webview->RemoveScriptToExecuteOnDocumentCreated(script_id.c_str());
+}
+
+void WebViewRuntime::Impl::CompletePendingNavigation(Session *session, uint64_t seq, const char *reason)
+{
+	if (!session || !session->pending_initial_navigation || seq != session->scriptlet_seq)
+		return;
+	session->pending_initial_navigation = false;
+	if (session->host_window)
+		KillTimer(session->host_window, kScriptletNavTimerId);
+	Log(LOG_INFO, "MuteAd: 첫 Navigate 시작 (%s, host=%s, scriptlet=%zu bytes)", reason,
+	    HostFromUrlForLog(session->desired_url).c_str(), session->scriptlet_script.size());
+	if (session->webview)
+		session->webview->Navigate(NavigableUrlOrBlank(session->desired_url).c_str());
+}
+
+void WebViewRuntime::Impl::BeginInitialNavigationWithScriptlet(Session *session, const std::string &url,
+							      const std::string &script)
+{
+	if (!session || !session->webview)
+		return;
+	++session->scriptlet_seq;
+	session->scriptlet_url = url;
+	session->scriptlet_script = script;
+	session->scriptlet_exec_check_sent = false;
+	RemoveScriptletScript(session);
+	session->pending_initial_navigation = true;
+	const uint64_t id = session->id;
+	const uint64_t seq = session->scriptlet_seq;
+	if (session->host_window)
+		SetTimer(session->host_window, kScriptletNavTimerId, kScriptletNavTimeoutMs, nullptr);
+	const std::wstring wide_script = Utf8ToWide(script);
+	auto handler = Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+		[this, id, seq](HRESULT result, LPCWSTR script_id) -> HRESULT {
+			Session *current = FindSession(id);
+			if (!current || !current->webview)
+				return S_OK;
+			if (FAILED(result) || !script_id || !*script_id) {
+				Log(LOG_WARNING, "MuteAd: 초기 scriptlet 선등록 실패 (%s) — Navigate를 계속 진행합니다",
+				    HrString(result).c_str());
+				CompletePendingNavigation(current, seq, "scriptlet-failed");
+				return S_OK;
+			}
+			if (seq != current->scriptlet_seq) {
+				current->webview->RemoveScriptToExecuteOnDocumentCreated(script_id);
+				return S_OK;
+			}
+			if (!current->scriptlet_script_id.empty())
+				current->webview->RemoveScriptToExecuteOnDocumentCreated(
+					current->scriptlet_script_id.c_str());
+			current->scriptlet_script_id = script_id;
+			Log(LOG_INFO, "MuteAd: 초기 scriptlet 선등록 완료 (host=%s, %zu bytes, script_id=%s)",
+			    HostFromUrlForLog(current->scriptlet_url).c_str(), current->scriptlet_script.size(),
+			    WideToUtf8(script_id).c_str());
+			CompletePendingNavigation(current, seq, "ready");
+			return S_OK;
+		});
+	const HRESULT hr = session->webview->AddScriptToExecuteOnDocumentCreated(wide_script.c_str(), handler.Get());
+	if (FAILED(hr)) {
+		Log(LOG_WARNING, "MuteAd: 초기 scriptlet 등록 호출 실패 (%s) — Navigate를 계속 진행합니다",
+		    HrString(hr).c_str());
+		CompletePendingNavigation(session, seq, "call-failed");
+	}
+}
+
+void WebViewRuntime::Impl::VerifyScriptletExecution(Session *session)
+{
+	if (!session || !session->webview || session->scriptlet_script.empty() ||
+	    session->scriptlet_exec_check_sent)
+		return;
+	session->scriptlet_exec_check_sent = true;
+	const uint64_t id = session->id;
+	const std::string host = HostFromUrlForLog(session->scriptlet_url);
+	auto handler = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+		[this, id, host](HRESULT result, LPCWSTR json) -> HRESULT {
+			if (!FindSession(id))
+				return S_OK;
+			std::string value = (SUCCEEDED(result) && json) ? WideToUtf8(json) : std::string("error");
+			if (value.size() > 40)
+				value.resize(40);
+			Log(LOG_INFO, "MuteAd: scriptlet 실행 확인 (host=%s, loaded=%s)", host.c_str(), value.c_str());
+			return S_OK;
+		});
+	session->webview->ExecuteScript(
+		L"(function(){try{return String(window.__muteadScriptletLoaded||0);}catch(e){return 'err';}})();",
+		handler.Get());
 }
 
 void WebViewRuntime::Impl::UpdateScriptletForUrl(Session *session, const std::string &url, bool force)
@@ -2323,15 +2533,15 @@ void WebViewRuntime::Impl::UpdateScriptletForUrl(Session *session, const std::st
 		return;
 	}
 	const std::string script = FilterService::Instance().ffi().InjectedScript(url);
-	// Skip re-registration only when nothing changed and a previous registration already
-	// completed (or there is nothing to inject); a still-pending registration is retried on
-	// NavigationStarting so the upcoming document reliably gets the scriptlet.
-	if (!force && url == session->scriptlet_url && script == session->scriptlet_script &&
-	    (script.empty() || !session->scriptlet_script_id.empty()))
+	// Skip re-registration when nothing changed. The initial navigation is gated on this
+	// registration (see BeginInitialNavigationWithScriptlet), and host changes are handled
+	// from NavigationStarting with the new URL.
+	if (!force && url == session->scriptlet_url && script == session->scriptlet_script)
 		return;
 	++session->scriptlet_seq;
 	session->scriptlet_url = url;
 	session->scriptlet_script = script;
+	session->scriptlet_exec_check_sent = false;
 	// Remove the previous document-created registration first so an old host's scriptlet
 	// cannot run on the new document.
 	RemoveScriptletScript(session);
@@ -3260,8 +3470,15 @@ void WebViewRuntime::SetUrl(uint64_t session_id, const std::string &url)
 			return;
 		session->desired_url = url;
 		impl_->ResetRecovery(session);
-		if (session->webview)
+		if (!session->webview)
+			return;
+		const std::string script = FilterService::Instance().ffi().InjectedScript(url);
+		if (script.empty()) {
+			impl_->UpdateScriptletForUrl(session, url, true);
 			session->webview->Navigate(NavigableUrlOrBlank(url).c_str());
+		} else {
+			impl_->BeginInitialNavigationWithScriptlet(session, url, script);
+		}
 	});
 }
 

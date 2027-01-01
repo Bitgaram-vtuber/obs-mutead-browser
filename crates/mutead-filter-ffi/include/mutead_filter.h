@@ -264,6 +264,13 @@ char *mutead_engine_injected_script(struct MuteAdEngine *engine, const char *url
 char *mutead_normalize_domain(const char *input);
 
 /**
+ * Returns a JSON status document for the bundled scriptlet/redirect resources:
+ * `{count, parse_error, has_trusted_replace_xhr_response, ...}`. Free with
+ * [`mutead_string_free`].
+ */
+char *mutead_resources_status_json(void);
+
+/**
  * Returns the built-in list catalogue as JSON: `[{key,name,url,variant}]`.
  * Free with [`mutead_string_free`].
  */

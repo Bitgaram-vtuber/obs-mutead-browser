@@ -111,9 +111,15 @@ pub const REALTIME_HOOK_JS: &str = r#"(function () {
 /// Wraps the scriptlet code produced by `adblock-rust` in an isolated function scope so
 /// helper function names (e.g. `safeSelf`) never collide with page globals, while keeping
 /// all `##+js(...)` invocations able to call their dependency functions.
+///
+/// No `'use strict'` is forced (some uBO/AdGuard scriptlets rely on sloppy-mode behavior).
+/// The whole body is guarded by try/catch and reports errors through `console.warn`, and a
+/// safe `window.__muteadScriptletLoaded` flag lets the host verify execution.
 pub fn build_injected_script(raw_scriptlet: &str) -> String {
     let body = raw_scriptlet.trim();
-    format!("(function(){{\n'use strict';\n{body}\n}})();")
+    format!(
+        "(function(){{\ntry {{ window.__muteadScriptletLoaded = window.__muteadScriptletLoaded || 0; }} catch (e) {{}}\ntry {{\n{body}\ntry {{ window.__muteadScriptletLoaded = (window.__muteadScriptletLoaded || 0) + 1; }} catch (e) {{}}\n}} catch (e) {{\ntry {{ console.warn('[MuteAd] scriptlet error', e && e.message ? e.message : e); }} catch (x) {{}}\n}}\n}})();"
+    )
 }
 
 /// Builds the minimal cosmetic CSS `<style>` injection script for one page.
