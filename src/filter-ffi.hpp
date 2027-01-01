@@ -64,6 +64,8 @@ std::vector<BuiltinFilterList> LoadBuiltinLists();
 std::string RealtimeHookScript();
 std::string NormalizeDomainEntry(const std::string &raw);
 std::string ResourcesStatusJson();
+bool UserscriptMatches(const std::string &raw, const std::string &url);
+std::string UserscriptInfoJson(const std::string &raw);
 uint32_t AbiVersion();
 
 } // namespace mutead

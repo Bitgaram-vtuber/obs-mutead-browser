@@ -264,6 +264,23 @@ char *mutead_engine_injected_script(struct MuteAdEngine *engine, const char *url
 char *mutead_normalize_domain(const char *input);
 
 /**
+ * Returns 1 when the cached userscript's `==UserScript== @match` rules cover `url`.
+ *
+ * # Safety
+ * `raw` and `url` must be null or valid NUL-terminated UTF-8 strings.
+ */
+int32_t mutead_userscript_matches(const char *raw, const char *url);
+
+/**
+ * Returns a JSON status document for a userscript header: `{name, version, matches,
+ * bytes, parse_error}`. Free with [`mutead_string_free`].
+ *
+ * # Safety
+ * `raw` must be null or a valid NUL-terminated UTF-8 string.
+ */
+char *mutead_userscript_info_json(const char *raw);
+
+/**
  * Returns a JSON status document for the bundled scriptlet/redirect resources:
  * `{count, parse_error, has_trusted_replace_xhr_response, ...}`. Free with
  * [`mutead_string_free`].

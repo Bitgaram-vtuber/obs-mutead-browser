@@ -229,6 +229,18 @@ std::string ResourcesStatusJson()
 	return TakeOwnedString(mutead_resources_status_json());
 }
 
+bool UserscriptMatches(const std::string &raw, const std::string &url)
+{
+	if (raw.empty() || url.empty())
+		return false;
+	return mutead_userscript_matches(raw.c_str(), url.c_str()) != 0;
+}
+
+std::string UserscriptInfoJson(const std::string &raw)
+{
+	return TakeOwnedString(mutead_userscript_info_json(raw.c_str()));
+}
+
 uint32_t AbiVersion()
 {
 	return mutead_abi_version();

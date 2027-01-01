@@ -54,6 +54,19 @@ licensed under **MPL-2.0**; a copy of that license is included at
 file. No GPL-licensed uBlock Origin source files are copied into this repository. The bundled
 file also ships in source packages only as data; it is compiled into the Rust static library.
 
+## Optional userscript: FilteringDev/crackle
+
+When the "Use Chzzk ad-removal script (crackle)" option is enabled (default ON), MuteAd
+downloads the userscript
+`https://cdn.jsdelivr.net/npm/@filteringdev/crackle@latest/dist/crackle.user.js` at runtime
+and caches it locally at `%APPDATA%\obs-studio\plugin_config\mutead\crackle.user.js`. The
+cached script is injected into Chzzk pages according to its `==UserScript==` `@match`
+rules. [FilteringDev/crackle](https://github.com/FilteringDev/crackle) is distributed under
+the Mozilla Public License 2.0 (**MPL-2.0**); the script file is not bundled in this
+repository or release archive, and the upstream license header is preserved in the cached
+file. If the download fails, MuteAd logs one warning and continues using the existing filter
+engine without the userscript.
+
 ## Minimal offline fallback rules
 
 `crates/mutead-filter-core/src/scripts.rs` contains a small, self-authored fallback rule

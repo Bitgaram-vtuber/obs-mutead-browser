@@ -412,6 +412,10 @@ private:
 			rules_card);
 		hint->setWordWrap(true);
 		rules_layout->addWidget(hint);
+		crackle_ = new QCheckBox(
+			ToQString(Text("MuteAd.Settings.CrackleEnabled", "Use Chzzk ad-removal script (crackle)")),
+			rules_card);
+		rules_layout->addWidget(crackle_);
 		layout->addWidget(rules_card, 1);
 
 		return page;
@@ -550,6 +554,7 @@ private:
 		RefreshExternalList();
 		custom_rules_->setPlainText(ToQString(JoinLines(settings.custom_rules)));
 		whitelist_->setPlainText(ToQString(JoinLines(settings.whitelist)));
+		crackle_->setChecked(settings.crackle_enabled);
 	}
 
 	void Save()
@@ -568,6 +573,7 @@ private:
 		next.cosmetic = cosmetic_->isChecked();
 		next.custom_urls = external_urls_;
 		next.custom_rules = SplitNonEmptyLines(custom_rules_->toPlainText());
+		next.crackle_enabled = crackle_->isChecked();
 
 		// Normalize pasted full URLs to bare domains right away (youtube.com etc.).
 		next.whitelist.clear();
@@ -662,6 +668,7 @@ private:
 	std::vector<std::string> external_urls_;
 	QPlainTextEdit *custom_rules_ = nullptr;
 	QPlainTextEdit *whitelist_ = nullptr;
+	QCheckBox *crackle_ = nullptr;
 	QLabel *stats_total_number_ = nullptr;
 	QLabel *stats_today_number_ = nullptr;
 	QTableWidget *stats_table_ = nullptr;

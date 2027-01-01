@@ -12,12 +12,14 @@ pub mod engine;
 pub mod lists;
 pub mod scripts;
 pub mod stats;
+pub mod userscript;
 pub mod whitelist;
 
 pub use config::{FilterConfig, ListVariant};
 pub use engine::{CoreError, EngineBundle, MatchOutcome, SharedEngine};
 pub use lists::{BuiltinList, BUILTIN_LISTS};
 pub use stats::{domain_from_url, BlockedStats};
+pub use userscript::{script_matches_url, Userscript};
 
 /// Core ABI-level version string.
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");

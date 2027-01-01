@@ -24,6 +24,9 @@ constexpr size_t kMaxWhitelist = 500;
 constexpr auto kRefreshInterval = std::chrono::hours(6);
 constexpr int64_t kStaleAfterSeconds = 6 * 3600;
 constexpr size_t kMaxEngineCacheBytes = 256 * 1024 * 1024;
+constexpr const char *kCrackleUserscriptUrl =
+	"https://cdn.jsdelivr.net/npm/@filteringdev/crackle@latest/dist/crackle.user.js";
+constexpr size_t kMaxUserscriptBytes = 1024 * 1024;
 
 struct WinHttpHandle {
 	HINTERNET handle = nullptr;
@@ -303,6 +306,7 @@ void FilterService::LoadSettingsLocked()
 	obs_data_set_default_bool(data, "badware", false);
 	obs_data_set_default_bool(data, "popup_block", true);
 	obs_data_set_default_bool(data, "cosmetic", true);
+	obs_data_set_default_bool(data, "crackle_enabled", true);
 	obs_data_set_default_string(data, "last_update", "");
 	obs_data_set_default_bool(data, "last_update_failed", false);
 	obs_data_set_default_string(data, "custom_urls", "");
@@ -316,6 +320,7 @@ void FilterService::LoadSettingsLocked()
 	raw.badware = obs_data_get_bool(data, "badware");
 	raw.popup_block = obs_data_get_bool(data, "popup_block");
 	raw.cosmetic = obs_data_get_bool(data, "cosmetic");
+	raw.crackle_enabled = obs_data_get_bool(data, "crackle_enabled");
 	raw.last_update = obs_data_get_string(data, "last_update");
 	raw.last_update_failed = obs_data_get_bool(data, "last_update_failed");
 	raw.custom_urls = SplitLines(obs_data_get_string(data, "custom_urls"));
@@ -339,6 +344,7 @@ void FilterService::SaveSettingsLocked() const
 	obs_data_set_bool(data, "badware", settings_.badware);
 	obs_data_set_bool(data, "popup_block", settings_.popup_block);
 	obs_data_set_bool(data, "cosmetic", settings_.cosmetic);
+	obs_data_set_bool(data, "crackle_enabled", settings_.crackle_enabled);
 	obs_data_set_string(data, "last_update", settings_.last_update.c_str());
 	obs_data_set_bool(data, "last_update_failed", settings_.last_update_failed);
 	obs_data_set_string(data, "custom_urls", JoinLines(settings_.custom_urls).c_str());
@@ -559,6 +565,151 @@ std::string FilterService::StatsFilePath() const
 	return dir + "\\filter-stats.json";
 }
 
+std::string FilterService::UserscriptCachePath() const
+{
+	const std::string dir = ConfigDir();
+	if (dir.empty())
+		return {};
+	return dir + "\\crackle.user.js";
+}
+
+void FilterService::LoadUserscriptCache()
+{
+	const std::string path = UserscriptCachePath();
+	if (path.empty())
+		return;
+	std::string text;
+	if (!ReadTextFile(Utf8ToWide(path), text, kMaxUserscriptBytes) || text.empty())
+		return;
+	const std::string info = UserscriptInfoJson(text);
+	std::string parse_error;
+	std::string name;
+	std::string version;
+	ExtractJsonStringField(info, "parse_error", parse_error);
+	ExtractJsonStringField(info, "name", name);
+	ExtractJsonStringField(info, "version", version);
+	if (!parse_error.empty()) {
+		Log(LOG_WARNING, "MuteAd: crackle 사용자 스크립트 캐시 헤더가 올바르지 않습니다: %s", parse_error.c_str());
+		return;
+	}
+	{
+		std::lock_guard<std::mutex> lock(userscript_m_);
+		userscript_script_ = text;
+		userscript_name_ = name;
+		userscript_version_ = version;
+	}
+	Log(LOG_INFO, "MuteAd: crackle 사용자 스크립트 캐시 로드 (%s v%s, %zu bytes)", name.c_str(),
+	    version.c_str(), text.size());
+}
+
+void FilterService::RefreshUserscript(bool force)
+{
+	const GlobalFilterSettings settings = Settings();
+	if (!settings.crackle_enabled)
+		return;
+	const std::string path = UserscriptCachePath();
+	if (path.empty())
+		return;
+	const std::wstring wide_path = Utf8ToWide(path);
+	const int64_t age = CacheAgeSeconds(wide_path);
+	if (!force && age >= 0 && age < kStaleAfterSeconds)
+		return;
+	std::string text;
+	std::wstring error;
+	bool retryable = false;
+	if (!HttpDownload(Utf8ToWide(kCrackleUserscriptUrl), text, error, retryable) || text.empty()) {
+		if (!userscript_failure_logged_) {
+			userscript_failure_logged_ = true;
+			Log(LOG_WARNING,
+			    "MuteAd: crackle 사용자 스크립트 다운로드 실패 — 기존 필터 엔진은 그대로 동작합니다 (%s)",
+			    WideToUtf8(error).c_str());
+		}
+		return;
+	}
+	if (text.size() > kMaxUserscriptBytes) {
+		Log(LOG_WARNING, "MuteAd: crackle 사용자 스크립트가 최대 크기를 초과했습니다");
+		return;
+	}
+	const std::string info = UserscriptInfoJson(text);
+	std::string parse_error;
+	std::string name;
+	std::string version;
+	ExtractJsonStringField(info, "parse_error", parse_error);
+	ExtractJsonStringField(info, "name", name);
+	ExtractJsonStringField(info, "version", version);
+	if (!parse_error.empty()) {
+		if (!userscript_failure_logged_) {
+			userscript_failure_logged_ = true;
+			Log(LOG_WARNING, "MuteAd: crackle 사용자 스크립트 헤더 검증 실패: %s", parse_error.c_str());
+		}
+		return;
+	}
+	if (!EnsureConfigDirectory())
+		return;
+	if (!WriteTextFile(wide_path, text)) {
+		Log(LOG_WARNING, "MuteAd: crackle 사용자 스크립트 캐시 파일을 저장하지 못했습니다");
+		return;
+	}
+	bool changed = false;
+	{
+		std::lock_guard<std::mutex> lock(userscript_m_);
+		changed = userscript_script_ != text;
+		userscript_script_ = text;
+		userscript_name_ = name;
+		userscript_version_ = version;
+	}
+	userscript_failure_logged_ = false;
+	Log(LOG_INFO, "MuteAd: crackle 사용자 스크립트 캐시 저장 (%s v%s, %zu bytes)", name.c_str(),
+	    version.c_str(), text.size());
+	if (changed) {
+		std::function<void()> callback;
+		{
+			std::lock_guard<std::mutex> lock(userscript_cb_m_);
+			callback = userscript_updated_cb_;
+		}
+		if (callback)
+			callback();
+	}
+}
+
+std::string FilterService::UserscriptScriptForUrl(const std::string &url) const
+{
+	std::string script;
+	{
+		std::lock_guard<std::mutex> lock(userscript_m_);
+		script = userscript_script_;
+	}
+	if (script.empty() || url.empty())
+		return {};
+	return UserscriptMatches(script, url) ? script : std::string();
+}
+
+std::string FilterService::PageScriptForUrl(const std::string &url) const
+{
+	std::string script = ffi_.InjectedScript(url);
+	bool enabled = false;
+	{
+		std::lock_guard<std::mutex> lock(settings_m_);
+		enabled = settings_.crackle_enabled;
+	}
+	if (!enabled)
+		return script;
+	const std::string userscript = UserscriptScriptForUrl(url);
+	if (userscript.empty())
+		return script;
+	if (!script.empty())
+		script += "\n";
+	script += "try { window.__muteadUserscriptLoaded = (window.__muteadUserscriptLoaded || 0) + 1; } catch (e) {}\n";
+	script += userscript;
+	return script;
+}
+
+void FilterService::SetUserscriptUpdatedCallback(std::function<void()> callback)
+{
+	std::lock_guard<std::mutex> lock(userscript_cb_m_);
+	userscript_updated_cb_ = std::move(callback);
+}
+
 void FilterService::Start()
 {
 	{
@@ -568,6 +719,7 @@ void FilterService::Start()
 		started_ = true;
 		LoadSettingsLocked();
 	}
+	LoadUserscriptCache();
 	// Restore the lightweight statistics JSON (ignore missing/corrupt files).
 	{
 		const std::string stats_path = StatsFilePath();
@@ -841,6 +993,7 @@ void FilterService::WorkerLoop()
 
 void FilterService::RefreshNow(bool force)
 {
+	RefreshUserscript(force);
 	// Persist a binary cache requested by ApplySettings() on this worker thread.
 	if (cache_save_pending_.exchange(false, std::memory_order_acq_rel)) {
 		std::string pending_key;

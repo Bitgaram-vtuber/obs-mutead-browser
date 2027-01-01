@@ -674,6 +674,40 @@ pub extern "C" fn mutead_normalize_domain(input: *const c_char) -> *mut c_char {
     })
 }
 
+/// Returns 1 when the cached userscript's `==UserScript== @match` rules cover `url`.
+///
+/// # Safety
+/// `raw` and `url` must be null or valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub extern "C" fn mutead_userscript_matches(raw: *const c_char, url: *const c_char) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: validated by caller contract.
+        let raw = unsafe { cstr_arg(raw) }.unwrap_or("");
+        let url = unsafe { cstr_arg(url) }.unwrap_or("");
+        if raw.is_empty() || url.is_empty() {
+            return 0;
+        }
+        i32::from(mutead_filter_core::userscript::script_matches_url(raw, url))
+    })) {
+        Ok(value) => value,
+        Err(_) => 0,
+    }
+}
+
+/// Returns a JSON status document for a userscript header: `{name, version, matches,
+/// bytes, parse_error}`. Free with [`mutead_string_free`].
+///
+/// # Safety
+/// `raw` must be null or a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub extern "C" fn mutead_userscript_info_json(raw: *const c_char) -> *mut c_char {
+    run_string(|| {
+        // SAFETY: validated by caller contract.
+        let raw = unsafe { cstr_arg(raw) }.unwrap_or("");
+        Some(mutead_filter_core::userscript::userscript_info_json(raw))
+    })
+}
+
 /// Returns a JSON status document for the bundled scriptlet/redirect resources:
 /// `{count, parse_error, has_trusted_replace_xhr_response, ...}`. Free with
 /// [`mutead_string_free`].

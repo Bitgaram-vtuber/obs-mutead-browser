@@ -435,6 +435,7 @@ struct Session {
 	std::wstring scriptlet_script_id;
 	uint64_t scriptlet_seq = 0;
 	bool pending_initial_navigation = false;
+	bool pending_navigation_reload = false;
 	bool scriptlet_exec_check_sent = false;
 
 	// Desired/current state.
@@ -860,8 +861,10 @@ struct WebViewRuntime::Impl {
 	void InjectPageCss(uint64_t id, bool force = false);
 	void UpdateScriptletForUrl(Session *session, const std::string &url, bool force = false);
 	void RemoveScriptletScript(Session *session);
-	void BeginInitialNavigationWithScriptlet(Session *session, const std::string &url, const std::string &script);
+	void BeginInitialNavigationWithScriptlet(Session *session, const std::string &url, const std::string &script,
+						 bool reload = false);
 	void CompletePendingNavigation(Session *session, uint64_t seq, const char *reason);
+	void ReloadSession(Session *session);
 	void VerifyScriptletExecution(Session *session);
 	bool HandlePopupShortcut(const MSG &msg);
 	void EvaluateSleep(Session *session);
@@ -1146,8 +1149,13 @@ LRESULT CALLBACK WebViewRuntime::Impl::InteractWndProc(HWND hwnd, UINT message, 
 			impl->OnPopupFocusLost(session, reinterpret_cast<HWND>(wparam));
 		return 0;
 	case WM_SIZE:
-		if (session && session->popup_active && session->popup_hwnd == hwnd)
-			impl->OnPopupResize(session, false);
+		if (session && session->popup_active && session->popup_hwnd == hwnd) {
+			// A minimized popup reports a 1x1 client rect; ignore it so WGC/OBS never
+			// receive a 1x1 frame. Restoring forces a clean resize back to the real size.
+			if (wparam == SIZE_MINIMIZED)
+				return 0;
+			impl->OnPopupResize(session, wparam == SIZE_RESTORED);
+		}
 		return 0;
 	case WM_EXITSIZEMOVE:
 		if (session && session->popup_active && session->popup_hwnd == hwnd)
@@ -1216,8 +1224,7 @@ bool WebViewRuntime::Impl::HandlePopupShortcut(const MSG &msg)
 		if (msg.hwnd != session->popup_hwnd && !IsChild(session->popup_hwnd, msg.hwnd))
 			continue;
 		if (session->webview) {
-			ResetRecovery(session);
-			session->webview->Reload();
+			ReloadSession(session);
 			Log(LOG_DEBUG, "MuteAd: 상호작용 창 단축키 새로고침 (%s)", is_f5 ? "F5" : "Ctrl+R");
 		}
 		return true;
@@ -1421,6 +1428,7 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	KillTimer(session.host_window, kInteractionTimerId);
 	KillTimer(session.host_window, kScriptletNavTimerId);
 	session.pending_initial_navigation = false;
+	session.pending_navigation_reload = false;
 	session.pending_mouse.clear();
 	session.pressed_keys.clear();
 
@@ -1642,7 +1650,7 @@ void WebViewRuntime::Impl::OnControllerCreated(uint64_t id, HRESULT result,
 	// Register the page's scriptlets BEFORE the first Navigate and wait for WebView2's
 	// AddScriptToExecuteOnDocumentCreated completion (with a short timeout fallback) so the
 	// scriptlet always runs before any page script on the initial document.
-	const std::string initial_script = FilterService::Instance().ffi().InjectedScript(session->desired_url);
+	const std::string initial_script = FilterService::Instance().PageScriptForUrl(session->desired_url);
 	if (initial_script.empty()) {
 		UpdateScriptletForUrl(session, session->desired_url, true);
 		session->webview->Navigate(NavigableUrlOrBlank(session->desired_url).c_str());
@@ -1689,6 +1697,7 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 	session->scriptlet_script.clear();
 	session->scriptlet_script_id.clear();
 	session->pending_initial_navigation = false;
+	session->pending_navigation_reload = false;
 	session->scriptlet_exec_check_sent = false;
 	if (session->shared) {
 		session->shared->page_loaded.store(false);
@@ -2438,17 +2447,26 @@ void WebViewRuntime::Impl::CompletePendingNavigation(Session *session, uint64_t 
 {
 	if (!session || !session->pending_initial_navigation || seq != session->scriptlet_seq)
 		return;
+	const bool reload = session->pending_navigation_reload;
 	session->pending_initial_navigation = false;
+	session->pending_navigation_reload = false;
 	if (session->host_window)
 		KillTimer(session->host_window, kScriptletNavTimerId);
-	Log(LOG_INFO, "MuteAd: 첫 Navigate 시작 (%s, host=%s, scriptlet=%zu bytes)", reason,
-	    HostFromUrlForLog(session->desired_url).c_str(), session->scriptlet_script.size());
-	if (session->webview)
-		session->webview->Navigate(NavigableUrlOrBlank(session->desired_url).c_str());
+	Log(LOG_INFO, "MuteAd: 스크립틀릿 준비 후 %s 시작 (%s, host=%s, scriptlet=%zu bytes)",
+	    reload ? "Reload" : "Navigate", reason,
+	    HostFromUrlForLog(reload && !session->scriptlet_url.empty() ? session->scriptlet_url : session->desired_url)
+		.c_str(),
+	    session->scriptlet_script.size());
+	if (session->webview) {
+		if (reload)
+			session->webview->Reload();
+		else
+			session->webview->Navigate(NavigableUrlOrBlank(session->desired_url).c_str());
+	}
 }
 
 void WebViewRuntime::Impl::BeginInitialNavigationWithScriptlet(Session *session, const std::string &url,
-							      const std::string &script)
+							      const std::string &script, bool reload)
 {
 	if (!session || !session->webview)
 		return;
@@ -2458,6 +2476,7 @@ void WebViewRuntime::Impl::BeginInitialNavigationWithScriptlet(Session *session,
 	session->scriptlet_exec_check_sent = false;
 	RemoveScriptletScript(session);
 	session->pending_initial_navigation = true;
+	session->pending_navigation_reload = reload;
 	const uint64_t id = session->id;
 	const uint64_t seq = session->scriptlet_seq;
 	if (session->host_window)
@@ -2496,6 +2515,30 @@ void WebViewRuntime::Impl::BeginInitialNavigationWithScriptlet(Session *session,
 	}
 }
 
+void WebViewRuntime::Impl::ReloadSession(Session *session)
+{
+	if (!session || !session->webview)
+		return;
+	ResetRecovery(session);
+	const std::string url = session->current_url.empty() ? session->desired_url : session->current_url;
+	const std::string script = FilterService::Instance().PageScriptForUrl(url);
+	// Same URL + same page script with an already-registered script id: reload immediately
+	// without removing/re-adding the document-created scriptlet.
+	if (url == session->scriptlet_url && script == session->scriptlet_script &&
+	    (script.empty() || !session->scriptlet_script_id.empty())) {
+		session->webview->Reload();
+		return;
+	}
+	if (script.empty()) {
+		UpdateScriptletForUrl(session, url, true);
+		session->webview->Reload();
+		return;
+	}
+	// Script changed (for example crackle finished downloading): wait for the new
+	// registration to complete before the reload starts.
+	BeginInitialNavigationWithScriptlet(session, url, script, true);
+}
+
 void WebViewRuntime::Impl::VerifyScriptletExecution(Session *session)
 {
 	if (!session || !session->webview || session->scriptlet_script.empty() ||
@@ -2515,7 +2558,7 @@ void WebViewRuntime::Impl::VerifyScriptletExecution(Session *session)
 			return S_OK;
 		});
 	session->webview->ExecuteScript(
-		L"(function(){try{return String(window.__muteadScriptletLoaded||0);}catch(e){return 'err';}})();",
+		L"(function(){try{return String(window.__muteadScriptletLoaded||0)+'/'+String(window.__muteadUserscriptLoaded||0);}catch(e){return 'err';}})();",
 		handler.Get());
 }
 
@@ -2532,7 +2575,7 @@ void WebViewRuntime::Impl::UpdateScriptletForUrl(Session *session, const std::st
 		}
 		return;
 	}
-	const std::string script = FilterService::Instance().ffi().InjectedScript(url);
+	const std::string script = FilterService::Instance().PageScriptForUrl(url);
 	// Skip re-registration when nothing changed. The initial navigation is gated on this
 	// registration (see BeginInitialNavigationWithScriptlet), and host changes are handled
 	// from NavigationStarting with the new URL.
@@ -3141,11 +3184,17 @@ void WebViewRuntime::Impl::OnPopupResize(Session *session, bool force)
 {
 	if (!session || !session->popup_active || !session->popup_ready || !session->popup_hwnd)
 		return;
+	if (IsIconic(session->popup_hwnd))
+		return;
 	RECT client{};
 	if (!GetClientRect(session->popup_hwnd, &client))
 		return;
-	const uint32_t w = static_cast<uint32_t>(std::max<LONG>(1, client.right - client.left));
-	const uint32_t h = static_cast<uint32_t>(std::max<LONG>(1, client.bottom - client.top));
+	const LONG cw = client.right - client.left;
+	const LONG ch = client.bottom - client.top;
+	if (cw <= 0 || ch <= 0)
+		return;
+	const uint32_t w = static_cast<uint32_t>(cw);
+	const uint32_t h = static_cast<uint32_t>(ch);
 	const bool changed = w != session->popup_client_w || h != session->popup_client_h;
 	if (!changed && !force)
 		return;
@@ -3472,7 +3521,7 @@ void WebViewRuntime::SetUrl(uint64_t session_id, const std::string &url)
 		impl_->ResetRecovery(session);
 		if (!session->webview)
 			return;
-		const std::string script = FilterService::Instance().ffi().InjectedScript(url);
+		const std::string script = FilterService::Instance().PageScriptForUrl(url);
 		if (script.empty()) {
 			impl_->UpdateScriptletForUrl(session, url, true);
 			session->webview->Navigate(NavigableUrlOrBlank(url).c_str());
@@ -3488,9 +3537,7 @@ void WebViewRuntime::Reload(uint64_t session_id)
 		Session *session = impl_->FindSession(session_id);
 		if (!session)
 			return;
-		impl_->ResetRecovery(session);
-		if (session->webview)
-			session->webview->Reload();
+		impl_->ReloadSession(session);
 	});
 }
 
@@ -3642,8 +3689,8 @@ void WebViewRuntime::ReloadAll()
 {
 	impl_->PostTask([this] {
 		for (auto &entry : impl_->sessions) {
-			if (entry.second && entry.second->webview)
-				entry.second->webview->Reload();
+			if (entry.second)
+				impl_->ReloadSession(entry.second.get());
 		}
 	});
 }

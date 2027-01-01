@@ -37,6 +37,10 @@ bool obs_module_load(void)
 	}
 
 	mutead::FilterService::Instance().Start();
+	// When the background worker refreshes the cached crackle userscript, re-apply page
+	// scripts to all open sessions (and ExecuteScript on the current document).
+	mutead::FilterService::Instance().SetUserscriptUpdatedCallback(
+		[] { mutead::WebViewRuntime::Instance().RefreshAllFilters(); });
 	obs_register_source(mutead::MuteAdSourceInfo());
 	obs_frontend_add_tools_menu_item(obs_module_text("MuteAd.Tools.Settings"), OnToolsSettingsClicked, nullptr);
 	blog(LOG_INFO, "[MuteAd] 플러그인 로드 완료 (WebView2 %s, ABI v%u)",
@@ -50,5 +54,6 @@ void obs_module_unload(void)
 	// then stop the filter download worker.
 	mutead::WebViewRuntime::Instance().Stop();
 	mutead::FilterService::Instance().Shutdown();
+	mutead::FilterService::Instance().SetUserscriptUpdatedCallback(nullptr);
 	blog(LOG_INFO, "[MuteAd] 플러그인 언로드 완료");
 }

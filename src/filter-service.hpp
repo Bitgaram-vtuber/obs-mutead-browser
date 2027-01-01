@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -24,6 +25,7 @@ struct GlobalFilterSettings {
 	bool badware = false;
 	bool popup_block = true;
 	bool cosmetic = true;
+	bool crackle_enabled = true;
 	std::vector<std::string> custom_urls;
 	std::vector<std::string> custom_rules;
 	std::vector<std::string> whitelist;
@@ -59,6 +61,12 @@ public:
 	void ClearBlockStats();
 	void SaveBlockStats() const;
 
+	// Combined page-injection script for `url`: filter scriptlet (if any) followed by any
+	// cached userscript whose ==UserScript== @match rules cover `url` (e.g. crackle).
+	std::string PageScriptForUrl(const std::string &url) const;
+	// Called on the filter worker thread after the cached userscript has been refreshed.
+	void SetUserscriptUpdatedCallback(std::function<void()> callback);
+
 	// Runs one refresh synchronously on the calling thread. Exposed for tests/diagnostics.
 	void RefreshNow(bool force);
 
@@ -86,6 +94,10 @@ private:
 	bool TryRestoreEngineCache(const std::string &key);
 	void SaveEngineCache(const std::string &key) const;
 	void RemoveOtherEngineCaches(const std::wstring &keep_path) const;
+	std::string UserscriptCachePath() const;
+	void LoadUserscriptCache();
+	void RefreshUserscript(bool force);
+	std::string UserscriptScriptForUrl(const std::string &url) const;
 
 	struct RetryEntry {
 		std::chrono::steady_clock::time_point next_attempt{};
@@ -106,6 +118,13 @@ private:
 	std::thread worker_;
 	std::vector<BuiltinFilterList> builtins_;
 	mutable bool config_dir_failure_logged_ = false;
+	mutable std::mutex userscript_m_;
+	std::string userscript_script_;
+	std::string userscript_name_;
+	std::string userscript_version_;
+	bool userscript_failure_logged_ = false;
+	mutable std::mutex userscript_cb_m_;
+	std::function<void()> userscript_updated_cb_;
 
 	// Transient download failures (HTTP 429 / 5xx / network / empty response) retry with
 	// 15s -> 30s -> 60s -> 120s exponential backoff instead of waiting for the 6h refresh.
