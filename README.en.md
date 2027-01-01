@@ -102,7 +102,11 @@ With global filters moved to `Tools`, source properties stay clean and easy to r
 | **`crackle` (Chzzk script)** | **ON** | Optional `@match` userscript that only runs on **Naver Chzzk (`chzzk.naver.com`)** to remove pre-roll/mid-roll ads. Zero impact on other sites — toggle OFF anytime in Settings. |
 | **`uBlock Filters / Badware`** | OFF | Blocks malware, phishing, and fake download sites — handy if you ever open viewer-submitted links. |
 
-> **※ Note for non-Korean streamers:** `crackle` only activates on `chzzk.naver.com`, so it does nothing on YouTube, Twitch, or regular websites. You can leave it as-is or switch **`Use Chzzk ad-removal script (crackle)`** OFF in `Tools → MuteAd Settings...`.
+> **※ What are Chzzk, SOOP & `filterslists-KO`? (Quick guide for international users)**
+> - **Chzzk (`chzzk.naver.com`)** is **Naver's live-streaming platform** (widely used in South Korea after Twitch closed its Korean service). `crackle` only runs on `chzzk.naver.com` and has zero effect on YouTube, Twitch, or any other website — toggle **`Use Chzzk ad-removal script (crackle)`** OFF anytime in `Tools → MuteAd Settings...` if you don't use it.
+> - **SOOP (`sooplive.com`, formerly AfreecaTV)** is another major Korean live-streaming platform. Its ad and anti-adblock rules are already covered by `filterslists-KO Unified`.
+> - **`filterslists-KO` variants:** **Unified** *(default)* = Korean web/streaming + major global sites like YouTube · **Standard** = Korean web only *(slightly lighter)* · **Classic** = conservative legacy ruleset *(fallback if a Korean site ever breaks)*.
+> - **Why Korean lists are included by default:** MuteAd is made by a Korean developer/streamer, so Korean platform support ships ready out of the box — while staying lightweight and friendly for English and international streamers too!
 
 ---
 
