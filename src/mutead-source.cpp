@@ -229,11 +229,17 @@ void SetInfoDescriptions(obs_properties_t *props, MuteAdSource *data)
 	if (obs_property_t *info = obs_properties_get(props, kKeyCurrentUrlInfo)) {
 		const std::string current =
 			(data && data->shared) ? TrimCopy(data->shared->GetCurrentUrl()) : std::string();
-		const std::string shown = current.empty() ? std::string("-")
-							  : ElideMiddleUtf8(CompactUrlForDisplay(current), 64);
-		std::string description = std::string(obs_module_text("MuteAdSource.CurrentUrl")) + ": " + shown;
-		obs_property_set_description(info, description.c_str());
-		obs_property_set_visible(info, true);
+		if (current.empty()) {
+			obs_property_set_description(info, "");
+			obs_property_set_long_description(info, "");
+			obs_property_set_visible(info, false);
+		} else {
+			const std::string shown = ElideMiddleUtf8(CompactUrlForDisplay(current), 64);
+			std::string description = std::string(obs_module_text("MuteAdSource.CurrentUrl")) + ": " + shown;
+			obs_property_set_description(info, description.c_str());
+			obs_property_set_long_description(info, current.c_str());
+			obs_property_set_visible(info, true);
+		}
 	}
 	if (obs_property_t *save = obs_properties_get(props, kKeySaveCurrentUrl))
 		obs_property_set_visible(save, show_url_actions);
