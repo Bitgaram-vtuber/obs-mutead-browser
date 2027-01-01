@@ -30,7 +30,7 @@
 
 **⬇️ [Download Installer (`MuteAd-windows-x64-setup.exe`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)** · [Portable Archive (`MuteAd-windows-x64.zip`)](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip) · [Release Notes](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)
 
-[Why MuteAd?](#-why-mutead) · [Comparison](#-how-does-it-compare) · [Features](#-features) · [Recommended Filters](#-recommended-filter-lists) · [Install](#-installation) · [Honest Dev Notes](#-honest-developer-notes) · [FAQ](#-faq) · [Credits & License](#-credits--license)
+[Why MuteAd?](#-why-mutead) · [Comparison](#-how-does-it-compare) · [Features](#-features) · [Recommended Filters](#-recommended-filter-lists) · [Install](#-installation) · [Security Scans](#-security-scans--full-transparency) · [Backup & Restore](#-backup-restore--moving-to-a-new-pc-5-seconds) · [FAQ](#-faq) · [Credits & License](#-credits--license)
 
 ---
 
@@ -55,7 +55,7 @@ This has been requested on the [OBS Forum](https://obsproject.com/forum/threads/
 
 ## 🧩 Features
 
-In **`v1.0.0`**, global ad-blocking settings live in a dedicated **`Tools → MuteAd Settings...`** dialog, so you can manage every source from one clean place!
+Since **`v1.0.0`**, global ad-blocking settings live in a dedicated **`Tools → MuteAd Settings...`** dialog, so you can manage every source from one clean place!
 
 ### 1. 🛠️ Dedicated Settings Dialog (`Tools → MuteAd Settings...`)
 - **One shared engine across all sources** — keeps memory low no matter how many sources you add. *(Saved to `%APPDATA%\obs-studio\plugin_config\mutead\filter-settings.json`.)*
@@ -66,7 +66,8 @@ In **`v1.0.0`**, global ad-blocking settings live in a dedicated **`Tools → Mu
 - **Popup blocking** · **Minimal cosmetic CSS hiding (default ON)**.
 - **Custom filter URLs · custom rules · allowlisted sites** — pasting a full URL automatically extracts its domain, and changes apply immediately without restarting OBS.
 - **Lightweight block stats** — **Total blocked · Today · Top 10 blocked domains**.
-- **Quiet update notification banner (`v1.2.0`)** — silently checks the latest GitHub Release when you open Settings. If a newer version is available, a soft dark-theme banner appears with a button to open the release page and an **`×`** dismiss button. *(No automatic download or self-modification!)*
+- **Quiet update notification banner (`v1.2.0`)** — silently checks the latest GitHub Release when you open Settings. If a newer version is available, a soft dark-theme banner appears with a button to open the release page and an **`×`** dismiss button. It also leaves a friendly note in the OBS log and on the **`Tools → MuteAd Settings... (Update available)`** menu label. *(No automatic download or self-modification!)*
+- **Clear browser login & cookies (`Advanced` tab, `v1.2.0`)** — wipe only built-in browser logins and cookies while keeping **all your filters, rules, and block stats safe**. Protected by a **friendly 2-step dark confirmation dialog + safety checkbox** (`Cancel` / `Never mind` focused by default), and works even when **zero `MuteAd` sources** are currently open!
 - **Manual update & folder access** — updates automatically at startup + every 6 hours, plus instant buttons to refresh or open your config/cache folders.
 
 ### 2. 🖥️ Per-Source Properties (`MuteAd Browser (Ad-Block)`)
@@ -281,6 +282,36 @@ Per OBS's [Legacy Plugin Developer Info](https://obsproject.com/kb/legacy-plugin
 
 ---
 
+## 🛡️ Security Scans & Full Transparency
+
+Every scan result and screenshot for **`v1.2.0`** is shared transparently below so you can verify the files yourself before running them.
+
+- **Installer (`MuteAd-windows-x64-setup.exe`)**
+  - **VirusTotal:** https://www.virustotal.com/gui/file/f26a9af1ce982a31f6e88071c73efc21eb2e8a92668cf5ff6e358abd537903fe
+    *(Flagged only by 1 AI-based engine, **`SecureAge`** — a very common false positive for unsigned `Inno Setup` installers; a review request has already been submitted.)*
+
+    ![MuteAd v1.2.0 setup.exe VirusTotal scan result](docs/mutead-v1.2.0-setup-virustotal.png)
+
+  - **Hybrid Analysis (Sandbox Behavior Check):** https://hybrid-analysis.com/sample/f26a9af1ce982a31f6e88071c73efc21eb2e8a92668cf5ff6e358abd537903fe
+    *(`MetaDefender`: **0 / 23 Clean!** Score `35/100` reflects normal installer behavior such as checking if `obs64.exe` is running and copying plugin files to `%ProgramData%`.)*
+
+    ![MuteAd v1.2.0 setup.exe Hybrid Analysis scan result](docs/mutead-v1.2.0-setup-hybrid-analysis.png)
+
+- **Portable Archive (`MuteAd-windows-x64.zip`)**
+  - **VirusTotal:** https://www.virustotal.com/gui/file/705d0bfcb2196c5e69081247d532ac6dc69f31354925528e468cda6fa8c240b9
+
+    ![MuteAd v1.2.0 zip VirusTotal scan result](docs/mutead-v1.2.0-zip-virustotal.png)
+
+<details>
+<summary>🔍 Technical Verification Details (`v1.2.0` CI Build Run & `SHA-256`)</summary>
+
+- **Public CI build run (`68b676c`):** https://github.com/Bitgaram-vtuber/obs-mutead-browser/actions/runs/53195217364
+- **`MuteAd-windows-x64-setup.exe` SHA-256:** `f26a9af1ce982a31f6e88071c73efc21eb2e8a92668cf5ff6e358abd537903fe`
+- **`MuteAd-windows-x64.zip` SHA-256:** `705d0bfcb2196c5e69081247d532ac6dc69f31354925528e468cda6fa8c240b9`
+</details>
+
+---
+
 ## 💾 Backup, Restore & Moving to a New PC (5 Seconds!)
 
 Want to keep your exact filters, rules, allowlist, and block stats when moving to a new PC or reinstalling OBS? No extra buttons needed — just copy one small folder!
@@ -415,7 +446,8 @@ MuteAd never bundles or redistributes these lists — it fetches them directly f
 - **Related discussion:** [OBS Forum — Adblock on Browser Source (2016–2022)](https://obsproject.com/forum/threads/adblock-on-browser-source.60222/)
 - **Trademarks:** OBS Studio, Microsoft Edge, and WebView2 are trademarks of their respective owners. MuteAd is not affiliated with or endorsed by the OBS Project or Microsoft.
 
-See also: [ARCHITECTURE.md](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSING.md](LICENSING.md) · [LICENSE](LICENSE) · [LICENSE-GPL-2.0-or-later](LICENSE-GPL-2.0-or-later) · [한국어 README](README.md)
+See also: [ARCHITECTURE.en.md](ARCHITECTURE.en.md) · [ARCHITECTURE.md (KO)](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSING.md](LICENSING.md) · [LICENSE](LICENSE) · [LICENSE-GPL-2.0-or-later](LICENSE-GPL-2.0-or-later) · [한국어 README](README.md)
+
 ---
 
 ## 🌐 Translations & Community Locales Welcome!
