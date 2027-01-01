@@ -300,6 +300,30 @@ struct UpdateCheckState {
 	std::string url;
 };
 
+std::mutex g_tools_menu_mutex;
+std::function<void(bool)> g_tools_menu_update_callback;
+
+void ReplaceAll(std::string &text, const std::string &needle, const std::string &value)
+{
+	if (needle.empty())
+		return;
+	size_t pos = 0;
+	while ((pos = text.find(needle, pos)) != std::string::npos) {
+		text.replace(pos, needle.size(), value);
+		pos += value.size();
+	}
+}
+
+std::string FormatUpdateLogNotice(const std::string &pattern, const std::string &new_version,
+				  const std::string &current_version, const std::string &url)
+{
+	std::string text = pattern;
+	ReplaceAll(text, "%1", new_version);
+	ReplaceAll(text, "%2", current_version);
+	ReplaceAll(text, "%3", url);
+	return text;
+}
+
 std::shared_ptr<UpdateCheckState> UpdateState()
 {
 	static auto state = std::make_shared<UpdateCheckState>();
@@ -638,7 +662,8 @@ private:
 			state->running = true;
 		}
 		const std::string user_agent = std::string("MuteAd/") + MUTEAD_VERSION;
-		std::thread([state, user_agent] {
+		const std::string log_notice_pattern = obs_module_text("MuteAd.Update.LogNotice");
+		std::thread([state, user_agent, log_notice_pattern] {
 			std::string body;
 			const bool ok = FilterService::Instance().HttpGetSmall(
 				"https://api.github.com/repos/Bitgaram-vtuber/obs-mutead-browser/releases/latest",
@@ -661,12 +686,23 @@ private:
 					}
 				}
 			}
-			std::lock_guard<std::mutex> lock(state->mutex);
-			state->running = false;
-			state->done = true;
-			state->has_update = has_update;
-			state->version = version;
-			state->url = html_url;
+			{
+				std::lock_guard<std::mutex> lock(state->mutex);
+				state->running = false;
+				state->done = true;
+				state->has_update = has_update;
+				state->version = version;
+				state->url = html_url;
+			}
+			if (has_update) {
+				const std::string notice = FormatUpdateLogNotice(log_notice_pattern, version,
+										 MUTEAD_VERSION, html_url);
+				blog(LOG_INFO, "%s", notice.c_str());
+			} else if (!ok) {
+				blog(LOG_DEBUG, "[MuteAd] Update check skipped or failed (offline/rate-limited).");
+			} else {
+				blog(LOG_DEBUG, "[MuteAd] Update check: up to date (v%s).", MUTEAD_VERSION);
+			}
 		}).detach();
 	}
 
@@ -688,7 +724,18 @@ private:
 			return;
 		if (update_timer_)
 			update_timer_->stop();
-		if (banner_dismissed_ || !has_update || version.empty() || !IsHttpOrHttpsUrl(url))
+		if (!has_update || version.empty() || !IsHttpOrHttpsUrl(url))
+			return;
+		{
+			std::function<void(bool)> callback;
+			{
+				std::lock_guard<std::mutex> lock(g_tools_menu_mutex);
+				callback = g_tools_menu_update_callback;
+			}
+			if (callback)
+				callback(true);
+		}
+		if (banner_dismissed_)
 			return;
 		update_title_->setText(
 			T("MuteAd.Update.Title", "MuteAd %1 is out!").arg(ToQString(version)));
@@ -2009,6 +2056,12 @@ private:
 };
 
 } // namespace
+
+void SetToolsMenuUpdateHint(std::function<void(bool available)> callback)
+{
+	std::lock_guard<std::mutex> lock(g_tools_menu_mutex);
+	g_tools_menu_update_callback = std::move(callback);
+}
 
 void OpenSettingsDialog()
 {

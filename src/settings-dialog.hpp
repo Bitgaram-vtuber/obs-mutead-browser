@@ -3,7 +3,12 @@
 
 #pragma once
 
+#include <functional>
+
 namespace mutead {
+
+// Registers a UI-thread callback used to reflect an available update in the Tools menu.
+void SetToolsMenuUpdateHint(std::function<void(bool available)> callback);
 
 // Opens the global MuteAd filter/stats settings dialog (modal, OBS main window parent).
 void OpenSettingsDialog();

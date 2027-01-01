@@ -50,7 +50,7 @@ constexpr const char *kKeyStatsInfo = "mutead_stats_info";
 constexpr const char *kKeyLastUpdateInfo = "mutead_filter_last_update";
 constexpr const char *kKeyCurrentUrlInfo = "mutead_current_url";
 constexpr const char *kKeySaveCurrentUrl = "mutead_save_current_url";
-constexpr const char *kKeyReturnToSavedUrl = "mutead_return_saved_url";
+constexpr const char *kKeyRevertCurrentUrl = "mutead_revert_current_url";
 constexpr const char *kKeyInternalVolume = "internal_volume";
 
 // Holds the WGC capture object handed over by the WebView2 UI thread. Shared with the
@@ -230,20 +230,22 @@ void SetInfoDescriptions(obs_properties_t *props, MuteAdSource *data)
 		const std::string current =
 			(data && data->shared) ? TrimCopy(data->shared->GetCurrentUrl()) : std::string();
 		if (current.empty()) {
-			obs_property_set_description(info, "");
+			obs_property_set_description(info, obs_module_text("MuteAdSource.CurrentUrl"));
 			obs_property_set_long_description(info, "");
 			obs_property_set_visible(info, false);
 		} else {
+			// OBS renders OBS_TEXT_INFO as description (left form label) + long description
+			// (right-side value). Keep the left label short so the whole property form stays
+			// compact, and show the shortened current URL once on the right.
 			const std::string shown = ElideMiddleUtf8(CompactUrlForDisplay(current), 64);
-			std::string description = std::string(obs_module_text("MuteAdSource.CurrentUrl")) + ": " + shown;
-			obs_property_set_description(info, description.c_str());
-			obs_property_set_long_description(info, current.c_str());
+			obs_property_set_description(info, obs_module_text("MuteAdSource.CurrentUrl"));
+			obs_property_set_long_description(info, shown.c_str());
 			obs_property_set_visible(info, true);
 		}
 	}
 	if (obs_property_t *save = obs_properties_get(props, kKeySaveCurrentUrl))
 		obs_property_set_visible(save, show_url_actions);
-	if (obs_property_t *back = obs_properties_get(props, kKeyReturnToSavedUrl))
+	if (obs_property_t *back = obs_properties_get(props, kKeyRevertCurrentUrl))
 		obs_property_set_visible(back, show_url_actions);
 }
 
@@ -1005,7 +1007,7 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 	obs_property_text_set_info_type(current_url, OBS_TEXT_INFO_NORMAL);
 	obs_properties_add_button2(props, kKeySaveCurrentUrl, obs_module_text("MuteAdSource.SaveCurrentUrl"),
 				   OnSaveCurrentUrlClicked, data);
-	obs_properties_add_button2(props, kKeyReturnToSavedUrl,
+	obs_properties_add_button2(props, kKeyRevertCurrentUrl,
 				   obs_module_text("MuteAdSource.ReturnToSavedUrl"),
 				   OnReturnToSavedUrlClicked, data);
 	obs_properties_add_int(props, kKeyWidth, obs_module_text("MuteAdSource.Width"), kMinWidth, kMaxWidth, 1);
