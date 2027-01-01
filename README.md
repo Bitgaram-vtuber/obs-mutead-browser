@@ -253,10 +253,10 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
 ### 1️⃣ 설치 방법 고르기 — 아래 둘 중 **하나만** 하면 돼요!
 
 #### ✅ 방법 A · 간편 설치 프로그램 (권장 — 더블클릭만 하면 끝!)
-1. **[Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)** Assets에서 **`MuteAd-windows-x64-setup.exe`** 를 내려받습니다.
+1. **[⬇️ `MuteAd-windows-x64-setup.exe` 바로 내려받기](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64-setup.exe)** *(또는 [Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)에서 변경 내역과 함께 확인)*
 2. 더블클릭해 안내를 따라가면 **`C:\ProgramData\obs-studio\plugins\mutead\`** 에 자동 설치됩니다. *(OBS가 실행 중이면 종료 안내를 띄워 줘요!)*
 3. 코드 서명 전이라 Windows **SmartScreen** 파란 창이 뜨면 **`추가 정보` → `실행`** 을 누르면 됩니다.
-4. 나중에 지울 때는 **Windows 설정 → 앱 → 설치된 앱**에서 **`MuteAd Browser (Ad-Block)`** 을 제거하면 됩니다. *(원할 때 필터 설정·캐시까지 함께 삭제할지 선택 가능!)*
+4. 나중에 지울 때는 **Windows 설정 → 앱 → 설치된 앱**에서 **`MuteAd`** 를 제거하면 됩니다. *(원할 때 필터 설정·캐시까지 함께 삭제할지 선택 가능!)*
 
 #### 📦 방법 B · 수동 설치 (`MuteAd-windows-x64.zip`)
 1. **[⬇️ 최신 `MuteAd-windows-x64.zip` 바로 내려받기](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)**
@@ -276,7 +276,7 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
    └── README.md
    ```
    *(주의: `plugins\mutead\mutead\mutead.dll`처럼 폴더가 두 번 겹치면 OBS가 못 찾아요!)*
-4. **나중에 지울 때 (선택):** 폴더 찾을 번거로움 없이, [Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)에서 **`Uninstall-MuteAd.bat`** 을 내려받아 실행하면 한/영 자동 감지로 **플러그인만 삭제 / 설정·캐시까지 완전 삭제**를 쉽게 고를 수 있어요.
+4. **나중에 지울 때 (선택):** 폴더 찾을 번거로움 없이, **[⬇️ `Uninstall-MuteAd.bat` 바로 내려받기](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/Uninstall-MuteAd.bat)** 후 실행하면 한/영 자동 감지로 **플러그인만 삭제 / 설정·캐시까지 완전 삭제**를 쉽게 고를 수 있어요. *(전체 파일은 [Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)에서 확인)*
 
 ### 2️⃣ OBS에서 불러오기
 1. **OBS Studio**를 다시 켭니다.
