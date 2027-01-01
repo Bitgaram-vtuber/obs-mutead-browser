@@ -123,7 +123,7 @@ english.WelcomeLabel2=MuteAd is a free, open-source ad-blocking browser source f
 english.LicenseLabel3=MuteAd is free, open-source software released under the Blue Oak Model License 1.0.0 (BlueOak-1.0.0). Please keep the credit and license intact, and if you'd like, use it to make the world a little better. Choose "I accept the agreement" below to continue.
 english.FinishedHeadingLabel=MuteAd is installed!
 english.FinishedLabel=All done — MuteAd v{#MyAppVersion} is ready.%n%nRestart OBS Studio, click [+] in the Sources list, and add "MuteAd Browser (Ad-Block)".
-english.ConfirmUninstall=Remove %1 from this PC?%n%nOnly the OBS plugin files in C:\ProgramData\obs-studio\plugins\mutead are removed.%n· Your OBS settings (%%APPDATA%%\obs-studio\plugin_config\mutead\) are kept.%n· Your filter cache (%%LocalAppData%%\MuteAd\) is kept too.
+english.ConfirmUninstall=Remove %1 from this PC?%n%nOnly the OBS plugin files in C:\ProgramData\obs-studio\plugins\mutead are removed.%nIn the next step you can choose whether to also delete your settings and cache.
 
 ; ---- Korean (chosen automatically on Korean Windows) ----
 korean.WelcomeLabel1=MuteAd 설치에 오신 것을 환영합니다
@@ -131,7 +131,7 @@ korean.WelcomeLabel2=광고를 조용히 재우는 OBS 브라우저 소스, Mute
 korean.LicenseLabel3=MuteAd는 무료 오픈소스(BlueOak-1.0.0)입니다. 누구나 자유롭게 쓰고·고치고·나눌 수 있어요(보증 없음 · 출처·라이선스 유지, 실수로 빠뜨려도 30일 유예). 출처를 챙기고 세상을 조금 더 이롭게 쓰는 데 함께해 주시면 감사하겠습니다. 아래 공식 영문 원문을 확인하고 [동의합니다]를 눌러 주세요.
 korean.FinishedHeadingLabel=MuteAd 설치 완료!
 korean.FinishedLabel=설치가 끝났어요 — MuteAd v{#MyAppVersion} 준비 완료.%n%nOBS Studio를 다시 시작하고, 소스 목록의 [+]에서 [MuteAd 브라우저 (광고 차단)]을 추가해 주세요.
-korean.ConfirmUninstall=%1을(를) 제거할까요?%n%nOBS 플러그인 파일(C:\ProgramData\obs-studio\plugins\mutead)만 지웁니다.%n· OBS 설정(%%APPDATA%%\obs-studio\plugin_config\mutead\)은 그대로 남아요.%n· 필터 캐시(%%LocalAppData%%\MuteAd\)도 그대로 남아요.
+korean.ConfirmUninstall=%1을(를) 제거할까요?%n%nOBS 플러그인 파일(C:\ProgramData\obs-studio\plugins\mutead)만 지웁니다.%n다음 단계에서 설정·캐시 삭제 여부를 선택할 수 있어요.
 
 [CustomMessages]
 ; ---- English ----
@@ -149,7 +149,7 @@ english.ReadyNotes=Good to know
 english.ReadyNoteOBS=Please close OBS Studio before installing.
 english.ReadyNoteAfter=After installing, restart OBS and add [+] → "MuteAd Browser (Ad-Block)".
 english.ReadyNoteKeep=Your existing OBS settings and filter cache are kept as they are.
-english.UninstallRemoveSettings=Also remove your MuteAd filter settings (exception sites, custom rules, stats, etc.)?%n%nYes: delete the filter settings too.%nNo (default): keep the filter settings.
+english.UninstallRemoveSettings=Also remove your MuteAd settings and local data?%n%nYes: delete the filter settings (exception sites, custom rules, stats, etc.) and all local WebView2 cache and login data.%nNo (default): keep the settings and local data.
 
 ; ---- Korean ----
 korean.OBSRunning=OBS Studio가 실행 중입니다.%n%n플러그인을 안전하게 설치하려면 OBS Studio를 완전히 종료한 뒤 [다시 시도]를 눌러 주세요.%n[취소]를 누르면 설치를 종료합니다.
@@ -166,7 +166,7 @@ korean.ReadyNotes=참고
 korean.ReadyNoteOBS=설치 전에 OBS Studio를 꼭 종료해 주세요.
 korean.ReadyNoteAfter=설치 후 OBS를 다시 시작하면 [+] → [MuteAd 브라우저 (광고 차단)]이 나타나요.
 korean.ReadyNoteKeep=기존 OBS 설정과 필터 캐시는 그대로 유지됩니다.
-korean.UninstallRemoveSettings=MuteAd 필터 설정(예외 사이트·커스텀 규칙·통계 등)도 함께 지울까요?%n%n[예]: 필터 설정도 함께 삭제합니다.%n[아니요](기본): 필터 설정을 그대로 유지합니다.
+korean.UninstallRemoveSettings=MuteAd 필터 설정과 로컬 데이터도 함께 지울까요?%n%n[예]: 필터 설정(예외 사이트·커스텀 규칙·통계 등)과 WebView2 캐시·로그인 데이터까지 완전 삭제합니다.%n[아니요](기본): 설정과 로컬 데이터를 그대로 유지합니다.
 
 [Files]
 ; Layout matches the MuteAd-windows-x64.zip package and the official
@@ -258,7 +258,9 @@ begin
     if SuppressibleMsgBox(CustomMessage('UninstallRemoveSettings'), mbConfirmation, MB_YESNO, IDNO) = IDYES then
     begin
       DelTree(ExpandConstant('{userappdata}\obs-studio\plugin_config\mutead'), True, True, True);
-      DelTree(ExpandConstant('{localappdata}\MuteAd\filter-cache'), True, True, True);
+      // Remove the entire local data folder, including the WebView2 profile/cache
+      // ({localappdata}\MuteAd\WebView2) and filter cache.
+      DelTree(ExpandConstant('{localappdata}\MuteAd'), True, True, True);
     end;
   end;
 end;
