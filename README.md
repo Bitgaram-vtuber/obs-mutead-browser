@@ -444,3 +444,39 @@ MuteAd는 아래 목록을 **저장소나 배포 압축파일에 포함·재배�
 - **상표 고지:** OBS Studio, Microsoft Edge, WebView2는 각 소유자의 상표입니다. 이 프로젝트는 OBS Project 또는 Microsoft와 제휴되거나 공식 보증된 프로젝트가 아닙니다.
 
 관련 문서: [ARCHITECTURE.md](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSING.md](LICENSING.md) · [LICENSE](LICENSE) · [LICENSE-GPL-2.0-or-later](LICENSE-GPL-2.0-or-later) · [English README](README.en.md)
+---
+
+## 🌐 번역 기여 & 비공식 번역 환영!
+
+현재 공식 UI는 **한국어(`ko-KR`) · 영어(`en-US`)**를 지원해요. 다른 언어로 쓰고 싶으신 분, **비공식 번역도 정말 환영합니다!** 😊
+
+### 1️⃣ 번역 파일 만들기
+1. [`data/locale/en-US.ini`](data/locale/en-US.ini) 파일을 복사해서 OBS 언어 코드 이름으로 저장하세요 *(예: `ja-JP.ini`, `zh-CN.ini`, `es-ES.ini`)*.
+2. **`=` 오른쪽 문장만 번역**해 주세요 *(왼쪽 키 이름과 `%1` 같은 자리 표시자는 그대로 두어야 정상 동작해요!)*.
+3. 글자가 깨지지 않도록 **반드시 `UTF-8` 인코딩**으로 저장해 주세요.
+
+<details>
+<summary>💡 AI로 1분 만에 번역 초안 만들기 (클릭해 펼치기)</summary>
+
+[`data/locale/en-US.ini`](data/locale/en-US.ini) 내용을 복사해 ChatGPT · Claude · Gemini 등에 붙여 넣고 아래처럼 요청해 보세요:
+
+```text
+= 왼쪽 키 이름과 %1, \n 같은 기호는 절대 바꾸지 말고,
+= 오른쪽 문장만 [원하는 언어]로 친근하고 자연스럽게 번역해 줘.
+```
+
+결과를 메모장에 붙여 넣어 **`UTF-8`**로 저장한 뒤, 어색한 표현만 한 번 눈으로 다듬어 주시면 완성입니다!
+</details>
+
+### 2️⃣ 번역 파일 설치 & 적용 방법
+1. **일반 설치형 OBS:** `Win + R` → `C:\ProgramData\obs-studio\plugins\mutead\data\locale\` 폴더 안에 `.ini` 파일 복사
+   *(포터블 OBS: `obs-studio\plugins\mutead\data\locale\`)*
+2. **OBS Studio → 설정 → 일반 → 언어**를 해당 언어로 맞춘 뒤, **OBS를 완전히 껐다가 다시 켜면** 바로 적용됩니다!
+   *(※ 기존 `ko-KR.ini`·`en-US.ini`를 덮어쓸 필요 없이, 새 언어 파일만 추가하시면 돼요.)*
+
+### 3️⃣ 비공식 번역 파일 쓸 때 꼭 확인해 주세요! 🔒
+- 번역 파일은 **반드시 순수 텍스트(`.ini`) 파일인지** 확인하세요! *(`.exe`, `.dll`, `.bat` 등 실행 파일이 섞여 있으면 절대 실행하지 마세요.)*
+- 넣기 전에 **메모장 등으로 직접 열어** 이상한 링크나 내용이 없는지 가볍게 확인하고, **가능하면 공식 저장소의 PR·Issue에서 공유된 파일**을 사용하시는 걸 권장합니다.
+
+### 4️⃣ 공식 반영 요청 (선택)
+- 만든 `.ini` 파일을 GitHub **Pull Request** 또는 **Issue**로 올려 주시면, 검수 후 정식 버전에 함께 넣어 드리고 **번역자 닉네임도 크레딧에 남겨 드립니다!**
