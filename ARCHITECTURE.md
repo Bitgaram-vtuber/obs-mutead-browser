@@ -108,11 +108,14 @@ MuteAd는 Windows x64용 **OBS Studio 33.x 네이티브 브라우저 소스 플�
 호스트 창과 투명도:
 
 - 호스트 창은 주 모니터 `(0, 0)`에 `WS_POPUP` + `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
-  WS_EX_TRANSPARENT | WS_EX_LAYERED`로 만들고 `SetLayeredWindowAttributes(host, 0, 1, LWA_ALPHA)`
-  (알파 1/255: 눈에는 보이지 않지만 DWM 합성은 유지)와 `SW_SHOWNOACTIVATE`를 사용합니다.
-  `WS_EX_NOREDIRECTIONBITMAP`과 화면 밖 `(-32000, -32000)` 배치는 Windows 11 / Intel Iris Xe에서
-  WGC가 검은 프레임만 주는 문제가 있어 사용하지 않습니다. 창 크기는 `GetDpiForWindow` 기준으로
-  보정해 125%/150% DPI에서도 물리 픽셀 크기가 `target_w`/`target_h`보다 작아지지 않게 합니다.
+  WS_EX_TRANSPARENT`로 만들고 `SetWindowPos(host, HWND_BOTTOM, 0, 0, phys_w, phys_h,
+  SWP_NOACTIVATE | SWP_SHOWWINDOW)`로 표시·유지합니다. `WS_EX_LAYERED`/`LWA_ALPHA`는 사용하지
+  않아 호스트 창과 WebView2가 항상 100% 불투명(alpha 255)으로 그려지고, WGC는 이 불투명한
+  창을 캡처합니다(알파 1/255 레이어드 창은 WGC가 투명/검은 화면으로 캡처하는 문제가 있었음).
+  `WS_EX_NOREDIRECTIONBITMAP`과 화면 밖 `(-32000, -32000)` 배치도 Windows 11 / Intel Iris Xe에서
+  WGC가 검은 프레임만 주는 문제가 있어 사용하지 않습니다. 상호작용 팝업 창(Track B)은 열릴 때
+  정상적인 전면 불투명 창으로 표시됩니다. 창 크기는 `GetDpiForWindow` 기준으로 보정해
+  125%/150% DPI에서도 물리 픽셀 크기가 `target_w`/`target_h`보다 작아지지 않게 합니다.
   **컴포지션 컨트롤러만** 캡처하며 `PrintWindow`/BitBlt/GDI 화면 캡처는 어디에도 쓰지 않습니다.
 - 소스의 `투명 배경` 옵션이 켜져 있으면 `DefaultBackgroundColor`를 완전 투명(alpha 0)으로
   설정합니다.

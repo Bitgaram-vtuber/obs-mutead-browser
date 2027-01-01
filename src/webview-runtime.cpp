@@ -916,11 +916,12 @@ void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t
 
 	// Host window: kept on the primary monitor at (0, 0) so DWM treats it as a visible,
 	// composited window and WGC receives frames. It is hidden from the taskbar/Alt-Tab,
-	// never activated, click-through (WS_EX_TRANSPARENT) and effectively invisible via
-	// layered alpha 1/255 (LWA_ALPHA 0 can be skipped by DWM). Off-screen (-32000) or
-	// WS_EX_NOREDIRECTIONBITMAP windows were observed to produce black WGC frames on
-	// Windows 11 / Intel Iris Xe, so neither is used here.
-	const DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+	// never activated, click-through (WS_EX_TRANSPARENT) and kept at the bottom of the
+	// z-order (HWND_BOTTOM). It is always drawn fully opaque (no WS_EX_LAYERED / LWA_ALPHA):
+	// a layered alpha of 1/255 made WGC capture a transparent/black window on Windows 11 /
+	// Intel Iris Xe. Off-screen (-32000) and WS_EX_NOREDIRECTIONBITMAP are also avoided
+	// because they produced black WGC frames.
+	const DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
 	const int initial_w = static_cast<int>(PhysicalWindowSize(nullptr, session->width));
 	const int initial_h = static_cast<int>(PhysicalWindowSize(nullptr, session->height));
 	auto *host_ctx = new (std::nothrow) HostContext{this, id};
@@ -936,13 +937,16 @@ void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t
 	session->host_window = host;
 	const int physical_w = static_cast<int>(PhysicalWindowSize(host, session->width));
 	const int physical_h = static_cast<int>(PhysicalWindowSize(host, session->height));
-	if (physical_w != initial_w || physical_h != initial_h) {
-		SetWindowPos(host, nullptr, 0, 0, physical_w, physical_h,
-			     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+	SetWindowPos(host, HWND_BOTTOM, 0, 0, physical_w, physical_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+	{
+		RECT host_rect{};
+		GetWindowRect(host, &host_rect);
+		Log(LOG_INFO,
+		    "MuteAd: 호스트 창 준비 (style=0x%08lX, exstyle=0x%08lX, pos=(%ld,%ld), size=%ldx%ld, alpha=255)",
+		    static_cast<unsigned long>(GetWindowLongPtrW(host, GWL_STYLE)),
+		    static_cast<unsigned long>(GetWindowLongPtrW(host, GWL_EXSTYLE)), host_rect.left, host_rect.top,
+		    host_rect.right - host_rect.left, host_rect.bottom - host_rect.top);
 	}
-	if (!SetLayeredWindowAttributes(host, 0, 1, LWA_ALPHA))
-		Log(LOG_WARNING, "MuteAd: 호스트 창 레이어 알파 설정 실패 (%lu)", GetLastError());
-	ShowWindow(host, SW_SHOWNOACTIVATE);
 
 	// DirectComposition visual tree: the WebView2 CompositionController renders into it.
 	HRESULT hr = DCompositionCreateDevice(nullptr, IID_PPV_ARGS(session->dcomp.GetAddressOf()));
@@ -2720,10 +2724,10 @@ void WebViewRuntime::SetSize(uint64_t session_id, uint32_t width, uint32_t heigh
 		session->width = width;
 		session->height = height;
 		if (session->host_window) {
-			SetWindowPos(session->host_window, nullptr, 0, 0,
+			SetWindowPos(session->host_window, HWND_BOTTOM, 0, 0,
 				     static_cast<int>(PhysicalWindowSize(session->host_window, width)),
 				     static_cast<int>(PhysicalWindowSize(session->host_window, height)),
-				     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+				     SWP_NOACTIVATE | SWP_SHOWWINDOW);
 		}
 		if (session->popup_active && session->popup_hwnd) {
 			// The popup keeps its own client size; OBS render stretches the captured popup to
