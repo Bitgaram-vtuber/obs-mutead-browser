@@ -333,6 +333,7 @@ Yes! It uses standard **Direct3D 11 + WGC** with no vendor-specific code (NVIDIA
 | Component | Version | License | Purpose |
 | --- | --- | --- | --- |
 | **[OBS Studio (`libobs` · `obs-frontend-api`)](https://github.com/obsproject/obs-studio)** | 33.x | GPL-2.0-or-later | Public plugin & frontend menu API |
+| **[Qt 6](https://www.qt.io/)** *(via OBS SDK)* | 6.x | LGPL-3.0 / GPL-3.0 | Dedicated settings dialog (`Tools → MuteAd Settings...`) UI |
 | **[Microsoft Edge WebView2 SDK / Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)** | 1.0.4443.33 / system | Microsoft Software License Terms | Embedded system browser *(runtime not bundled)* |
 | **[`brave/adblock-rust`](https://github.com/brave/adblock-rust)** | 0.14.0 | MPL-2.0 | Network, cosmetic & scriptlet ad-blocking engine |
 | **[`arc-swap`](https://github.com/vorner/arc-swap)** | 1.7 | MIT OR Apache-2.0 | Lock-free engine snapshot swaps |
@@ -353,11 +354,22 @@ MuteAd never bundles or redistributes these lists — it fetches them directly f
 | **EasyList** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easylist.txt` |
 | **EasyPrivacy** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easyprivacy.txt` |
 | **uBlock Filters / Badware** | OFF | [uBlock Origin (`uAssets`)](https://github.com/uBlockOrigin/uAssets) | `https://ublockorigin.github.io/uAssets/filters/badware.txt` |
+| **uBlock Origin Filter Catalog (Store)** | Optional | [uBlock Origin (`assets.json`)](https://github.com/gorhill/uBlock) | `https://raw.githubusercontent.com/gorhill/uBlock/master/assets/assets.json` |
+| **AdGuard Filter Catalog (Store)** | Optional | [AdGuard (`filters.json`)](https://github.com/AdguardTeam/AdguardFilters) | `https://filters.adtidy.org/extension/ublock/filters.json` |
 
 ### Thank You 🙏
-Huge thanks to **OBS Project**, **Brave (`adblock-rust`)**, **FilteringDev (`filterslists-KO` & `crackle`)**, **EasyList / EasyPrivacy**, **uBlock Origin (`uAssets`)**, the **Rust ecosystem**, **Inno Setup (Jordan Russell & Martijn Laan)**, the **Microsoft Edge WebView2 team**, **GitHub Actions**, and every streamer who tries MuteAd and shares feedback!
+- **OBS Project** — for building the heart of live streaming and keeping the public `libobs` & `obs-frontend-api` APIs open so plugins like `MuteAd` can exist.
+- **Brave (`adblock-rust`)** — for open-sourcing a fast, reliable network, cosmetic & scriptlet ad-blocking engine.
+- **FilteringDev (`filterslists-KO` & `crackle`)** — for maintaining the unified Korean filter list and the Chzzk ad-removal script.
+- **EasyList / EasyPrivacy** — for decades of community effort setting the standard for web ad & tracker blocking.
+- **uBlock Origin (`uAssets` & `assets.json`)** — for keeping essential filter lists and the public `assets.json` catalog available.
+- **AdGuard (`filters.json`)** — for publishing a wide regional & purpose-based filter catalog used in the Filter Store.
+- **Qt 6 & the Rust ecosystem (`arc-swap` · `serde` · `cbindgen`)** — for powering the clean settings UI and safe filter core.
+- **Inno Setup (Jordan Russell & Martijn Laan)** — for providing a lightweight, rock-solid Windows installer for free.
+- **Microsoft Edge WebView2 team & GitHub Actions** — for the embedded browser runtime and automated Windows CI builds.
+- **And every streamer and user who tries `MuteAd`, reports bugs, and shares encouragement — thank you so much!** 💛
 
 - **Related discussion:** [OBS Forum — Adblock on Browser Source (2016–2022)](https://obsproject.com/forum/threads/adblock-on-browser-source.60222/)
 - **Trademarks:** OBS Studio, Microsoft Edge, and WebView2 are trademarks of their respective owners. MuteAd is not affiliated with or endorsed by the OBS Project or Microsoft.
 
-See also: [ARCHITECTURE.md](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSE](LICENSE) · [한국어 README](README.md)
+See also: [ARCHITECTURE.md](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSING.md](LICENSING.md) · [LICENSE](LICENSE) · [LICENSE-GPL-2.0-or-later](LICENSE-GPL-2.0-or-later) · [한국어 README](README.md)
