@@ -314,7 +314,7 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
 1. OBS 상단 **`도구 → MuteAd 설정...`** 을 엽니다.
 2. 창 맨 아래 오른쪽의 **`폴더 열기`** 버튼을 누릅니다.
    - *(직접 열려면 `Win + R` → `%APPDATA%\obs-studio\plugin_config\mutead` 입력 후 엔터!)*
-3. 열린 폴더 안에 있는 파일들(예: `filter-settings.json`, 통계 파일 등)을 **바탕화면이나 USB·클라우드**에 그대로 복사해 두면 끝!
+3. 열린 폴더 안에 있는 파일들(예: `filter-settings.json`, 통계 파일 등)을 **바탕화면이나 USB · 외장 드라이브 · 클라우드**에 그대로 복사해 두면 끝!
 
 ### 📥 **2. 복원하는 법 (다시 불러오기)**
 1. **먼저 OBS Studio를 완전히 닫아 주세요.** *(켜 둔 채로 덮어쓰면 적용이 안 되거나 다시 덮여요!)*
