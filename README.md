@@ -7,8 +7,8 @@
 > OBS Studio 33.x용 무료·오픈소스 플러그인입니다.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Version-v1.1.2-2EA043.svg?variant=outline&mode=dark" />
-  <img alt="Version: v1.1.2" src="https://shieldcn.dev/badge/Version-v1.1.2-2EA043.svg?variant=outline&mode=light" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Version-v1.2.0-2EA043.svg?variant=outline&mode=dark" />
+  <img alt="Version: v1.2.0" src="https://shieldcn.dev/badge/Version-v1.2.0-2EA043.svg?variant=outline&mode=light" />
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Platform-Windows%20x64-0078D6.svg?variant=outline&logo=windows&mode=dark" />
@@ -60,7 +60,7 @@ OBS 기본 브라우저 소스는 정말 고마운 기능입니다. 그런데 �
 
 ## 📊 다른 방법과 뭐가 좋나요?
 
-| 방법 | 장점 | 아쉬운 점 | **MuteAd v1.1.2는?** |
+| 방법 | 장점 | 아쉬운 점 | **MuteAd v1.2.0은?** |
 | --- | --- | --- | --- |
 | **OBS 기본 브라우저 소스** | 설치 없이 기본 포함 | 확장 프로그램 차단 → 광고 그대로 노출 | ✅ 네트워크·스크립틀릿·`$redirect`·유저스크립트로 즉시 차단 |
 | **크롬/엣지 창 캡처** | 평소 쓰던 확장 프로그램 사용 가능 | 창이 항상 열려 있어야 하고, 투명 배경·창 관리 번거로움 | ✅ OBS 안에서 투명 배경·절전·URL 관리 한 번에 |
@@ -82,6 +82,7 @@ OBS 기본 브라우저 소스는 정말 고마운 기능입니다. 그런데 �
 - **`팝업 차단`** · **`최소 코스메틱 CSS로 광고 요소 숨기기` (기본 ON)**
 - **`사용자 필터 목록 URL 추가` · `커스텀 필터 규칙` · `사이트별 예외(화이트리스트)`** — URL을 통째로 붙여 넣어도 도메인만 깔끔하게 추출되며, 저장 시 OBS 재시작 없이 즉시 반영됩니다.
 - **차단 통계** — **누적 차단 · 오늘 차단 · 많이 막은 사이트 TOP 10**을 가벼운 JSON으로 보여 줍니다.
+- **새 버전 알림 배너 (`v1.2.0`)** — 설정 창을 열 때 백그라운드에서 조용히 GitHub 최신 버전을 확인해요. 새 버전이 나왔을 때만 상단에 다크 UI 배너가 살짝 뜨고, **`×` 버튼**으로 편하게 닫을 수 있어요. *(자동으로 파일을 내려받거나 교체하지 않아서 안전해요!)*
 - **`필터 지금 업데이트` / 설정·캐시 폴더 열기** — 시작 직후 1회 + 6시간마다 자동 갱신, 급할 땐 즉시 갱신
 
 ### 2. 🖥️ 개별 소스 속성 (`MuteAd 브라우저 (광고 차단)`)
@@ -252,6 +253,13 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
 
 ---
 
+> [!TIP]
+> **브라우저에서 "위험한 파일" / SmartScreen 경고가 뜨나요?**
+> MuteAd는 유료 코드 서명 인증서가 없는 **무료 오픈소스** 프로그램이라, 새로 나온 버전은 다운로드 수가 적을 때 Chrome · Edge · Thorium이나 Windows가 일단 조심하라고 경고를 띄울 수 있어요!
+> - 모든 코드는 이 GitHub 저장소에 **100% 공개**되어 있고, **GitHub Actions**가 자동으로 빌드해요.
+> - 브라우저에서 막혔을 땐 **`Ctrl + J` (다운로드 기록) → `⋮` 또는 `>` → `위험한 파일 보관(다운로드)`**를 누르시면 됩니다.
+> - Windows 파란 창(SmartScreen)이 뜨면 **`추가 정보` → `실행`**을 눌러 주세요!
+
 ### 1️⃣ 설치 방법 고르기 — 아래 둘 중 **하나만** 하면 돼요!
 
 #### ✅ 방법 A · 간편 설치 프로그램 (권장 — 더블클릭만 하면 끝!)
@@ -284,6 +292,39 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
 1. **OBS Studio**를 다시 켭니다.
 2. **소스 목록**에서 **`+` → `MuteAd 브라우저 (광고 차단)`** 클릭! *(영문 UI: `MuteAd Browser (Ad-Block)`)*
 3. **URL**을 적고, 필터·예외 사이트·통계·치지직 스크립트는 상단 **`도구 → MuteAd 설정...`** 에서 관리하시면 끝! 🎉
+
+---
+
+## 💾 설정 백업·복원 & PC 옮기기 (5초면 끝!)
+
+새 컴퓨터로 옮기거나 OBS를 밀고 다시 깔아도, **기존에 고른 필터·규칙·예외 사이트·통계**를 그대로 살릴 수 있어요! (어려운 내보내기 버튼 없이 폴더만 복사하면 됩니다!)
+
+### 🗂️ **폴더 안에 들어 있는 파일, 하나씩 뭐인가요?**
+`%APPDATA%\obs-studio\plugin_config\mutead\` 안에 있는 파일들입니다:
+
+| 파일 이름 | 무엇이 들어 있나요? | 백업 추천? |
+| :--- | :--- | :---: |
+| **`filter-settings.json`** | 켜 둔 필터·`crackle` 설정 · 필터 스토어 설치 목록 · 커스텀 규칙 · 예외 사이트(화이트리스트) | **✅ 꼭 백업!** |
+| **`filter-stats.json`** | 누적 차단 수 · 오늘 차단 수 · 많이 막은 사이트 TOP 10 통계 | 선택 |
+| **`catalog-cache.json`** | 필터 스토어 목록 임시 캐시 *(없어도 자동으로 다시 받아 와요!)* | 불필요 |
+
+> *(참고: **`%LOCALAPPDATA%\MuteAd\`** 안의 `filter-cache\`(필터 원본·고속 엔진 `engine-*.bin` 캐시)와 `WebView2\`(임시 브라우저 캐시·로그인 쿠키)는 자동 재생성되는 폴더이므로 따로 백업하지 않으셔도 됩니다!)*
+
+### 📤 **1. 백업하는 법 (저장해 두기)**
+1. OBS 상단 **`도구 → MuteAd 설정...`** 을 엽니다.
+2. 창 맨 아래 오른쪽의 **`폴더 열기`** 버튼을 누릅니다.
+   - *(직접 열려면 `Win + R` → `%APPDATA%\obs-studio\plugin_config\mutead` 입력 후 엔터!)*
+3. 열린 폴더 안에 있는 파일들(예: `filter-settings.json`, 통계 파일 등)을 **바탕화면이나 USB·클라우드**에 그대로 복사해 두면 끝!
+
+### 📥 **2. 복원하는 법 (다시 불러오기)**
+1. **먼저 OBS Studio를 완전히 닫아 주세요.** *(켜 둔 채로 덮어쓰면 적용이 안 되거나 다시 덮여요!)*
+2. `%APPDATA%\obs-studio\plugin_config\mutead` 폴더를 엽니다. *(폴더가 아직 없다면 한 번만 `MuteAd`를 실행했다가 끄면 자동으로 생겨요.)*
+3. 아까 백업해 둔 파일들을 **같은 폴더 안에 덮어쓰기** 합니다.
+4. OBS를 다시 켜면 **예전에 쓰던 설정·필터·통계가 그대로** 돌아옵니다! 🎉
+
+> [!NOTE]
+> 간편 설치 프로그램(`MuteAd-windows-x64-setup.exe`)으로 **새 버전 업데이트만 하실 때는 백업도 필요 없어요!** OBS만 닫고 새 `.exe`를 실행하면 기존 설정과 필터는 자동으로 그대로 남습니다.
+> *(※ 참고: `%LOCALAPPDATA%\MuteAd\WebView2` 폴더는 로그인 쿠키·캐시가 들어 있는 임시 폴더이므로, 보통은 위의 `plugin_config\mutead` 폴더만 백업하시면 충분해요.)*
 
 ---
 
