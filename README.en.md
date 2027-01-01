@@ -6,8 +6,8 @@
 > blocking ads and trackers before they load, handling YouTube and Chzzk smoothly, supporting native input, and automatically sleeping when hidden.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Version-v1.0.0-2EA043.svg?variant=outline&mode=dark" />
-  <img alt="Version: v1.0.0" src="https://shieldcn.dev/badge/Version-v1.0.0-2EA043.svg?variant=outline&mode=light" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Version-v1.1.2-2EA043.svg?variant=outline&mode=dark" />
+  <img alt="Version: v1.1.2" src="https://shieldcn.dev/badge/Version-v1.1.2-2EA043.svg?variant=outline&mode=light" />
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Platform-Windows%20x64-0078D6.svg?variant=outline&logo=windows&mode=dark" />
@@ -22,8 +22,8 @@
   <img alt="Engine: WebView2 + adblock-rust" src="https://shieldcn.dev/badge/Engine-WebView2%20%2B%20adblock--rust-F74C00.svg?variant=outline&logo=rust&mode=light" />
 </picture>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/License-BlueOak--1.0.0-2EA043.svg?variant=outline&mode=dark" />
-  <img alt="License: BlueOak-1.0.0" src="https://shieldcn.dev/badge/License-BlueOak--1.0.0-2EA043.svg?variant=outline&mode=light" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/License-BlueOak--1.0.0%20OR%20GPL--2.0+-2EA043.svg?variant=outline&mode=dark" />
+  <img alt="License: BlueOak-1.0.0 OR GPL-2.0-or-later" src="https://shieldcn.dev/badge/License-BlueOak--1.0.0%20OR%20GPL--2.0+-2EA043.svg?variant=outline&mode=light" />
 </picture>
 
 [한국어](README.md) | **English**
@@ -44,7 +44,7 @@ This has been requested on the [OBS Forum](https://obsproject.com/forum/threads/
 
 ## 📊 How Does It Compare?
 
-| Approach | Pros | Cons | **MuteAd v1.0.0** |
+| Approach | Pros | Cons | **MuteAd v1.1.2** |
 | --- | --- | --- | --- |
 | **Built-in OBS Browser Source** | Included by default | No ad-block extensions → ads show right on stream | ✅ Blocks ads via network, scriptlets, `$redirect` & userscripts |
 | **Chrome / Edge Window Capture** | Uses existing extensions | Window must stay open; messy transparency & layout | ✅ Native OBS source with transparency, smart sleep & URL control |
@@ -72,7 +72,9 @@ In **`v1.0.0`**, global ad-blocking settings live in a dedicated **`Tools → Mu
 With global filters moved to `Tools`, source properties stay clean and easy to read:
 - **`URL` · `Width` · `Height` · `FPS Limit` · `Transparent Background` · `Custom CSS` · `Refresh`**
 - **Blocked ad counter** — see how many ads and trackers were stopped.
-- **`Interact (IME)`** — opens a native Win32 popup window with full IME support (great for Korean/Japanese/Chinese input, `F5`/`Ctrl+R` reload, and safe minimize handling).
+- **`Interact (IME)`** — opens a native Win32 popup window with full IME support (great for Korean/Japanese/Chinese input and safe minimize handling).
+  - **Handy shortcuts:** `F5` / `Ctrl+R` *(reload)* · **`Alt+←` / `Alt+→` or mouse side buttons** *(back / forward)*
+- **`Current page` & `[Save this URL]` / `[Return to saved URL]`** — displays a compact middle-elided URL (**hover to view the full address** in a tooltip). The save/return buttons appear only after navigating away from your saved URL.
 - **`Open Ad-Block Settings...`** — jumps straight to `Tools → MuteAd Settings...`.
 
 ### 3. 😴 Smart Sleep When Hidden
@@ -228,7 +230,7 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
 >
 > That said, stacking too many overlapping lists can use extra memory or occasionally hide a legitimate button or layout element. If a page ever looks off, just remove the last URL you added or add that site to your **Allowlist** and it will go right back to normal.
 >
-> **🔜 Coming in `v1.1.0`:** A built-in **`Filter Store` tab** inside `MuteAd Settings` so you can browse cards and install lists with a single click — no copy-pasting URLs!
+> **✨ Built in since `v1.1.0`:** Open the **`Filter Store` tab** inside `Tools → MuteAd Settings...` to browse cards and install lists with a single click — no copy-pasting URLs!
 
 ---
 
