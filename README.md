@@ -7,8 +7,8 @@
 > OBS Studio 33.x용 무료·오픈소스 플러그인입니다.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Version-v1.0.0-2EA043.svg?variant=outline&mode=dark" />
-  <img alt="Version: v1.0.0" src="https://shieldcn.dev/badge/Version-v1.0.0-2EA043.svg?variant=outline&mode=light" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Version-v1.1.2-2EA043.svg?variant=outline&mode=dark" />
+  <img alt="Version: v1.1.2" src="https://shieldcn.dev/badge/Version-v1.1.2-2EA043.svg?variant=outline&mode=light" />
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Platform-Windows%20x64-0078D6.svg?variant=outline&logo=windows&mode=dark" />
@@ -23,8 +23,8 @@
   <img alt="Engine: WebView2 + adblock-rust" src="https://shieldcn.dev/badge/Engine-WebView2%20%2B%20adblock--rust-F74C00.svg?variant=outline&logo=rust&mode=light" />
 </picture>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/License-BlueOak--1.0.0-2EA043.svg?variant=outline&mode=dark" />
-  <img alt="License: BlueOak-1.0.0" src="https://shieldcn.dev/badge/License-BlueOak--1.0.0-2EA043.svg?variant=outline&mode=light" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/License-BlueOak--1.0.0%20OR%20GPL--2.0+-2EA043.svg?variant=outline&mode=dark" />
+  <img alt="License: BlueOak-1.0.0 OR GPL-2.0-or-later" src="https://shieldcn.dev/badge/License-BlueOak--1.0.0%20OR%20GPL--2.0+-2EA043.svg?variant=outline&mode=light" />
 </picture>
 
 **한국어** | [English](README.en.md)
@@ -60,7 +60,7 @@ OBS 기본 브라우저 소스는 정말 고마운 기능입니다. 그런데 �
 
 ## 📊 다른 방법과 뭐가 좋나요?
 
-| 방법 | 장점 | 아쉬운 점 | **MuteAd v1.0.0은?** |
+| 방법 | 장점 | 아쉬운 점 | **MuteAd v1.1.2는?** |
 | --- | --- | --- | --- |
 | **OBS 기본 브라우저 소스** | 설치 없이 기본 포함 | 확장 프로그램 차단 → 광고 그대로 노출 | ✅ 네트워크·스크립틀릿·`$redirect`·유저스크립트로 즉시 차단 |
 | **크롬/엣지 창 캡처** | 평소 쓰던 확장 프로그램 사용 가능 | 창이 항상 열려 있어야 하고, 투명 배경·창 관리 번거로움 | ✅ OBS 안에서 투명 배경·절전·URL 관리 한 번에 |
@@ -88,7 +88,9 @@ OBS 기본 브라우저 소스는 정말 고마운 기능입니다. 그런데 �
 복잡한 필터 옵션을 `도구` 메뉴로 옮겨서, 소스 속성 창은 꼭 필요한 항목만 남겨 한눈에 들어옵니다!
 - **`URL` · `너비 (px)` · `높이 (px)` · `FPS 제한` · `투명 배경` · `커스텀 CSS` · `새로고침`**
 - **`차단된 광고 수`** — 이 소스에서 막힌 광고·추적기 현황 확인
-- **`상호작용 (한글 지원)`** — Windows 네이티브 팝업 창이 열려 **한글 `한/영` 전환·조합**이 깔끔하게 동작합니다. *(기본 환경에서 로그인해 두면 다른 기본 MuteAd 소스에서도 로그인이 유지됩니다. `F5`/`Ctrl+R` 새로고침 지원, 창을 최소화(`-`)해도 OBS 화면이 깨지지 않습니다.)*
+- **`상호작용 (한글 지원)`** — Windows 네이티브 팝업 창이 열려 **한글 `한/영` 전환·조합**이 깔끔하게 동작합니다. *(기본 환경에서 로그인해 두면 다른 기본 MuteAd 소스에서도 로그인이 유지되며, 창을 최소화(`-`)해도 OBS 화면이 깨지지 않습니다.)*
+  - **알아두면 편한 단축키:** `F5` / `Ctrl+R` *(새로고침)* · **`Alt+←` / `Alt+→` 또는 마우스 옆 버튼** *(뒤로 / 앞으로 가기)*
+- **`현재 페이지` & `[이 주소로 저장]` / `[원래 주소로 돌아가기]`** — 주소를 길게 줄여서 보여 주며 **마우스를 올리면 툴팁으로 전체 주소**를 확인할 수 있습니다. 다른 페이지로 이동했을 때만 저장·복귀 버튼이 나타납니다.
 - **`광고 차단 설정 열기...`** — 버튼 한 번으로 `도구 → MuteAd 설정...` 창 바로 열기
 
 ### 3. 😴 숨김 시 절전 모드 — *안 볼 땐 알아서 쉬는 효자 기능*
@@ -225,7 +227,7 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
 >
 > 다만 목록이 겹쳐 너무 많아지면 메모리를 더 쓰거나 정상 버튼·레이아웃이 살짝 어색해질 수 있어요 — 그럴 땐 방금 추가한 URL을 잠시 빼거나 해당 사이트만 **`예외 사이트`**에 넣어 주시면 바로 원래대로 돌아옵니다.
 >
-> **🔜 다음 업데이트(`v1.1.0`) 예고:** 위 추천 목록들을 URL 복붙 없이 **한글 소개 카드 + `[설치]` 버튼 한 번**으로 편하게 고를 수 있는 **`필터 스토어` 탭**을 준비 중입니다!
+> **✨ `v1.1.0+` 기본 내장:** 위 추천 목록들은 URL 복붙 없이 `도구 → MuteAd 설정...` 안의 **`필터 스토어` 탭**에서 카드로 골라 **`[설치]` 버튼 한 번**으로 바로 설치할 수 있습니다!
 
 ---
 
