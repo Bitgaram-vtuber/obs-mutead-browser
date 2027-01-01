@@ -201,7 +201,8 @@ target_link_libraries(mutead
 		dwmapi
 		ntdll
 		windowsapp
-		runtimeobject)
+		runtimeobject
+		coremessaging)
 
 # ---------------------------------------------------------------------------
 # Install layout (matches the OBS 33 plugin folder: bin/64bit + data)

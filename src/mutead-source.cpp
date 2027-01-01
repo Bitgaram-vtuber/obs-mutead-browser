@@ -101,6 +101,12 @@ struct MuteAdSource {
 	bool first_texture_open_logged = false;
 	bool first_draw_logged = false;
 	bool fallback_logged = false;
+	bool logged_first_tick = false;
+	bool logged_no_capture = false;
+	bool logged_first_acquire = false;
+	bool logged_first_reset = false;
+	bool logged_first_render_call = false;
+	bool logged_no_texture_render = false;
 
 	// Video-thread / audio state.
 	AudioCapture audio;
@@ -412,11 +418,29 @@ void SourceVideoTick(void *ptr, float seconds)
 		std::lock_guard<std::mutex> lock(data->slot->mutex);
 		capture = data->slot->capture;
 	}
-	if (capture) {
+	if (!data->logged_first_tick) {
+		data->logged_first_tick = true;
+		Log(LOG_INFO, "MuteAd: SourceVideoTick 첫 실행 (capture=%s)", capture ? "연결됨" : "없음");
+	}
+	if (!capture) {
+		if (!data->logged_no_capture) {
+			data->logged_no_capture = true;
+			Log(LOG_WARNING, "MuteAd: WGC capture 객체가 아직 소스에 연결되지 않았습니다");
+		}
+	} else {
 		uint32_t slot = 0;
 		uint64_t sequence = 0;
 		uint64_t generation = 0;
 		const WgcCapture::AcquireResult result = capture->AcquireLatest(slot, sequence, generation);
+		if (result == WgcCapture::AcquireResult::NewFrame && !data->logged_first_acquire) {
+			data->logged_first_acquire = true;
+			Log(LOG_INFO, "MuteAd: 첫 프레임 acquire (slot=%u, seq=%llu, gen=%llu)", slot,
+			    static_cast<unsigned long long>(sequence), static_cast<unsigned long long>(generation));
+		} else if (result == WgcCapture::AcquireResult::Reset && !data->logged_first_reset) {
+			data->logged_first_reset = true;
+			Log(LOG_INFO, "MuteAd: WGC publication Reset 수신 (gen=%llu) — 캐시 텍스처를 정리합니다",
+			    static_cast<unsigned long long>(generation));
+		}
 		auto drop_cached_textures = [&]() {
 			if (data->has_drawing_slot)
 				capture->ReleaseDrawing(data->draw_slot);
@@ -683,6 +707,10 @@ void SourceVideoRender(void *ptr, gs_effect_t *effect)
 	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
 	if (!data)
 		return;
+	if (!data->logged_first_render_call) {
+		data->logged_first_render_call = true;
+		Log(LOG_INFO, "MuteAd: SourceVideoRender 첫 호출");
+	}
 	gs_texture_t *texture = nullptr;
 	bool use_fallback = false;
 	if (data->has_drawing_slot && data->textures[data->draw_slot]) {
@@ -691,8 +719,15 @@ void SourceVideoRender(void *ptr, gs_effect_t *effect)
 		texture = data->fallback_texture;
 		use_fallback = true;
 	}
-	if (!texture)
+	if (!texture) {
+		if (!data->logged_no_texture_render) {
+			data->logged_no_texture_render = true;
+			Log(LOG_WARNING,
+			    "MuteAd: 그릴 텍스처 없음 (shared=%d, fallback=%d, draw_slot=%u)",
+			    data->has_drawing_slot ? 1 : 0, data->has_fallback_frame ? 1 : 0, data->draw_slot);
+		}
 		return;
+	}
 	uint32_t draw_width = 0;
 	uint32_t draw_height = 0;
 	{

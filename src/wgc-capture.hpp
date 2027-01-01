@@ -28,6 +28,12 @@ public:
 
 	// Starts capture of `hwnd` at `width` x `height` (client-independent window pixels).
 	bool Start(HWND hwnd, uint32_t width, uint32_t height);
+	// Preferred capture path: captures a Windows.UI.Composition visual directly via
+	// GraphicsCaptureItem::CreateFromVisual (independent of window z-order/occlusion).
+	// `visual_abi` is the ABI pointer of a Windows::UI::Composition::Visual.
+	bool StartFromVisual(void *visual_abi, uint32_t width, uint32_t height);
+	// True when the active capture item was created from a composition visual.
+	bool IsVisualMode() const;
 	// Teardown phase 1: stops frame delivery and releases the D3D11 device/context/slot
 	// references owned by this object. The WGC session/frame pool stay open (they pin their
 	// own device reference) until Stop().

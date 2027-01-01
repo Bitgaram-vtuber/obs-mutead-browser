@@ -4,8 +4,9 @@
 
 #include "filter-service.hpp"
 
-#include <dcomp.h>
+#include <dispatcherqueue.h>
 #include <imm.h>
+#include <windows.ui.composition.interop.h>
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <windowsx.h>
@@ -16,6 +17,11 @@
 
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
+
+#include <winrt/Windows.Foundation.Numerics.h>
+#include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.Composition.Desktop.h>
+#include <winrt/Windows.UI.Composition.h>
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +36,8 @@ namespace {
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
+namespace wuc = winrt::Windows::UI::Composition;
+namespace wucd = winrt::Windows::UI::Composition::Desktop;
 
 enum : UINT {
 	WM_MUTEAD_TASK = WM_APP + 0x41,
@@ -380,12 +388,13 @@ struct Session {
 	int last_sleep_mode = -1;
 	SleepMode sleep_mode = SleepMode::Auto;
 
-	// WebView2 / DirectComposition objects.
+	// WebView2 / Windows.UI.Composition objects (visual tree is captured directly via
+	// GraphicsCaptureItem::CreateFromVisual and passed to put_RootVisualTarget).
 	ComPtr<ICoreWebView2Environment> env_ref;
-	ComPtr<IDCompositionDevice> dcomp;
-	ComPtr<IDCompositionTarget> dcomp_target;
-	ComPtr<IDCompositionTarget> popup_target;
-	ComPtr<IDCompositionVisual> root_visual;
+	wuc::Compositor compositor{nullptr};
+	wucd::DesktopWindowTarget dcomp_target{nullptr};
+	wucd::DesktopWindowTarget popup_target{nullptr};
+	wuc::ContainerVisual root_visual{nullptr};
 	ComPtr<ICoreWebView2CompositionController> composition;
 	ComPtr<ICoreWebView2Controller> controller;
 	ComPtr<ICoreWebView2Controller2> controller2;
@@ -718,6 +727,7 @@ struct WebViewRuntime::Impl {
 
 	// UI thread only.
 	bool com_initialized = false;
+	winrt::Windows::System::DispatcherQueueController dispatcher_controller{nullptr};
 	std::wstring user_data_folder;
 	std::wstring realtime_hook_js;
 	std::map<std::wstring, std::unique_ptr<EnvSlot>> envs;
@@ -1142,6 +1152,18 @@ void WebViewRuntime::Impl::ThreadMain()
 {
 	// STA: WebView2 controllers and the composition controller require an STA with a pump.
 	com_initialized = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+	// Windows.UI.Composition / GraphicsCaptureItem::CreateFromVisual need a DispatcherQueue
+	// on this UI thread (also used by the WGC visual capture path).
+	try {
+		if (!winrt::Windows::System::DispatcherQueue::GetForCurrentThread()) {
+			DispatcherQueueOptions options{sizeof(options), DQTYPE_THREAD_CURRENT, DQTAT_COM_STA};
+			winrt::check_hresult(CreateDispatcherQueueController(
+				options, reinterpret_cast<ABI::Windows::System::IDispatcherQueueController **>(
+						 winrt::put_abi(dispatcher_controller))));
+		}
+	} catch (const winrt::hresult_error &e) {
+		Log(LOG_WARNING, "MuteAd: DispatcherQueue 생성 실패 (%s)", HrString(e.code().value).c_str());
+	}
 
 	const HINSTANCE instance = GetModuleHandleW(nullptr);
 	WNDCLASSEXW host_class{};
@@ -1189,6 +1211,7 @@ void WebViewRuntime::Impl::ThreadMain()
 		DestroyWindow(message_window);
 		message_window = nullptr;
 	}
+	dispatcher_controller = nullptr;
 	if (com_initialized) {
 		CoUninitialize();
 		com_initialized = false;
@@ -1221,7 +1244,7 @@ void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t
 	// a layered alpha of 1/255 made WGC capture a transparent/black window on Windows 11 /
 	// Intel Iris Xe. Off-screen (-32000) and WS_EX_NOREDIRECTIONBITMAP are also avoided
 	// because they produced black WGC frames.
-	const DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+	const DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
 	const int initial_w = static_cast<int>(PhysicalWindowSize(nullptr, session->width));
 	const int initial_h = static_cast<int>(PhysicalWindowSize(nullptr, session->height));
 	auto *host_ctx = new (std::nothrow) HostContext{this, id};
@@ -1248,25 +1271,39 @@ void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t
 		    host_rect.right - host_rect.left, host_rect.bottom - host_rect.top);
 	}
 
-	// DirectComposition visual tree: the WebView2 CompositionController renders into it.
-	HRESULT hr = DCompositionCreateDevice(nullptr, IID_PPV_ARGS(session->dcomp.GetAddressOf()));
-	if (SUCCEEDED(hr))
-		hr = session->dcomp->CreateTargetForHwnd(host, TRUE, session->dcomp_target.GetAddressOf());
-	if (SUCCEEDED(hr))
-		hr = session->dcomp->CreateVisual(session->root_visual.GetAddressOf());
-	if (SUCCEEDED(hr))
-		hr = session->dcomp_target->SetRoot(session->root_visual.Get());
-	if (SUCCEEDED(hr))
-		hr = session->dcomp->Commit();
-	if (FAILED(hr)) {
-		Log(LOG_ERROR, "MuteAd: DirectComposition 초기화 실패 (%s)", HrString(hr).c_str());
+	// Windows.UI.Composition visual tree: the WebView2 CompositionController renders into
+	// this container visual, and WGC captures the visual directly (CreateFromVisual), so
+	// frames do not depend on host-window z-order or occlusion.
+	try {
+		session->compositor = wuc::Compositor();
+		auto interop =
+			session->compositor.as<ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
+		winrt::check_hresult(interop->CreateDesktopWindowTarget(
+			host, FALSE,
+			reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget **>(
+				winrt::put_abi(session->dcomp_target))));
+		session->root_visual = session->compositor.CreateContainerVisual();
+		session->root_visual.Size(winrt::Windows::Foundation::Numerics::float2{
+			static_cast<float>(session->width), static_cast<float>(session->height)});
+		session->dcomp_target.Root(session->root_visual);
+	} catch (const winrt::hresult_error &e) {
+		Log(LOG_ERROR, "MuteAd: Windows.UI.Composition 초기화 실패 (%s)",
+		    HrString(e.code().value).c_str());
 		DestroyWindow(host);
 		return;
 	}
 
-	// WGC window capture of the composed host window.
+	// Preferred WGC path: capture the composition visual directly. Fall back to classic
+	// window capture only if CreateFromVisual is unavailable/fails.
 	session->capture = std::make_shared<WgcCapture>(fps_limit);
-	if (!session->capture->Start(host, session->width, session->height)) {
+	bool capture_started = false;
+	if (session->root_visual) {
+		capture_started = session->capture->StartFromVisual(
+			winrt::get_abi(session->root_visual), session->width, session->height);
+		if (!capture_started)
+			Log(LOG_WARNING, "MuteAd: WGC visual 캡처 시작 실패 — window 캡처로 대체합니다");
+	}
+	if (!capture_started && !session->capture->Start(host, session->width, session->height)) {
 		Log(LOG_WARNING, "MuteAd: WGC 캡처 시작 실패 — 소스가 비어 있게 표시됩니다");
 	}
 
@@ -1323,9 +1360,10 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	session.controller2.Reset();
 	session.controller.Reset();
 	session.composition.Reset();
-	session.root_visual.Reset();
-	session.dcomp_target.Reset();
-	session.dcomp.Reset();
+	session.popup_target = nullptr;
+	session.root_visual = nullptr;
+	session.dcomp_target = nullptr;
+	session.compositor = nullptr;
 
 	// (4) WGC session / frame pool (+ remaining WinRT references), then the host window.
 	if (session.capture)
@@ -1494,10 +1532,11 @@ void WebViewRuntime::Impl::OnControllerCreated(uint64_t id, HRESULT result,
 	}
 	ApplyBackgroundColor(session);
 
-	const HRESULT visual_hr = session->composition->put_RootVisualTarget(session->root_visual.Get());
+	const HRESULT visual_hr =
+		session->root_visual ? session->composition->put_RootVisualTarget(winrt::get_unknown(session->root_visual))
+				     : E_POINTER;
 	if (FAILED(visual_hr))
 		Log(LOG_WARNING, "MuteAd: 루트 비주얼 연결 실패 (%s)", HrString(visual_hr).c_str());
-	session->dcomp->Commit();
 	ApplyControllerHost(session);
 
 	HRESULT hr = session->controller->get_CoreWebView2(session->webview.GetAddressOf());
@@ -2778,6 +2817,12 @@ void WebViewRuntime::Impl::ApplyControllerHost(Session *session)
 		session->popup_client_w = static_cast<uint32_t>(cw);
 		session->popup_client_h = static_cast<uint32_t>(ch);
 	}
+	const uint32_t visual_w = popup ? session->popup_client_w : session->width;
+	const uint32_t visual_h = popup ? session->popup_client_h : session->height;
+	if (session->root_visual) {
+		session->root_visual.Size(winrt::Windows::Foundation::Numerics::float2{
+			static_cast<float>(visual_w), static_cast<float>(visual_h)});
+	}
 	session->controller->put_ParentWindow(parent);
 	session->controller->put_Bounds(bounds);
 	session->controller->NotifyParentWindowPositionChanged();
@@ -2825,25 +2870,28 @@ void WebViewRuntime::Impl::OpenInteractWindow(Session *session)
 	session->popup_client_w = static_cast<uint32_t>(std::max<LONG>(1, client.right - client.left));
 	session->popup_client_h = static_cast<uint32_t>(std::max<LONG>(1, client.bottom - client.top));
 
-	// Move the shared DirectComposition visual tree from the offscreen host to the popup
-	// before the window becomes visible so the first presented frame is already WebView2.
-	if (session->dcomp && session->dcomp_target && session->root_visual) {
-		ComPtr<IDCompositionTarget> target;
-		HRESULT hr = session->dcomp->CreateTargetForHwnd(popup, TRUE, target.GetAddressOf());
-		if (SUCCEEDED(hr) && target) {
-			session->dcomp_target->SetRoot(nullptr);
-			hr = target->SetRoot(session->root_visual.Get());
-			if (SUCCEEDED(hr)) {
-				session->popup_target = target;
-				session->dcomp->Commit();
-			} else {
-				session->dcomp_target->SetRoot(session->root_visual.Get());
-				session->dcomp->Commit();
-				Log(LOG_WARNING, "MuteAd: 팝업 DirectComposition 연결 실패 (%s)",
-				    HrString(hr).c_str());
+	// Move the shared Windows.UI.Composition visual tree from the host window target to the
+	// popup target before the window becomes visible so the first presented frame is WebView2.
+	// The visual capture item stays attached to root_visual across the move.
+	if (session->compositor && session->dcomp_target && session->root_visual) {
+		try {
+			wucd::DesktopWindowTarget popup_target{nullptr};
+			auto interop = session->compositor.as<
+				ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
+			winrt::check_hresult(interop->CreateDesktopWindowTarget(
+				popup, FALSE,
+				reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget **>(
+					winrt::put_abi(popup_target))));
+			session->dcomp_target.Root(nullptr);
+			popup_target.Root(session->root_visual);
+			session->popup_target = popup_target;
+		} catch (const winrt::hresult_error &e) {
+			try {
+				session->dcomp_target.Root(session->root_visual);
+			} catch (...) {
 			}
-		} else {
-			Log(LOG_WARNING, "MuteAd: 팝업 DirectComposition 대상 생성 실패 (%s)", HrString(hr).c_str());
+			Log(LOG_WARNING, "MuteAd: 팝업 composition 연결 실패 (%s)",
+			    HrString(e.code().value).c_str());
 		}
 	}
 
@@ -2855,9 +2903,17 @@ void WebViewRuntime::Impl::OpenInteractWindow(Session *session)
 	UpdateWindow(popup);
 
 	if (session->capture) {
-		session->capture->Stop();
-		if (!session->capture->Start(popup, session->popup_client_w, session->popup_client_h))
-			Log(LOG_WARNING, "MuteAd: 팝업 WGC 캡처 시작 실패");
+		if (session->capture->IsVisualMode()) {
+			// Visual capture follows the composition visual regardless of the window target;
+			// only resize the frame pool/slots if the popup client size differs.
+			if (session->capture->Width() != session->popup_client_w ||
+			    session->capture->Height() != session->popup_client_h)
+				session->capture->Resize(session->popup_client_w, session->popup_client_h);
+		} else {
+			session->capture->Stop();
+			if (!session->capture->Start(popup, session->popup_client_w, session->popup_client_h))
+				Log(LOG_WARNING, "MuteAd: 팝업 WGC 캡처 시작 실패");
+		}
 	}
 	session->popup_ready = true;
 
@@ -2881,6 +2937,10 @@ void WebViewRuntime::Impl::OnPopupResize(Session *session, bool force)
 		return;
 	session->popup_client_w = w;
 	session->popup_client_h = h;
+	if (session->root_visual) {
+		session->root_visual.Size(winrt::Windows::Foundation::Numerics::float2{
+			static_cast<float>(w), static_cast<float>(h)});
+	}
 	if (session->controller) {
 		const RECT bounds{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)};
 		session->controller->put_Bounds(bounds);
@@ -2920,19 +2980,34 @@ void WebViewRuntime::Impl::RestoreHostSurface(Session *session)
 		session->controller->put_Bounds(bounds);
 		session->controller->NotifyParentWindowPositionChanged();
 	}
-	if (session->dcomp && session->dcomp_target && session->root_visual) {
-		if (session->popup_target)
-			session->popup_target->SetRoot(nullptr);
-		session->popup_target.Reset();
-		session->dcomp_target->SetRoot(session->root_visual.Get());
-		session->dcomp->Commit();
+	if (session->root_visual) {
+		session->root_visual.Size(winrt::Windows::Foundation::Numerics::float2{
+			static_cast<float>(session->width), static_cast<float>(session->height)});
+	}
+	if (session->compositor && session->dcomp_target && session->root_visual) {
+		try {
+			if (session->popup_target)
+				session->popup_target.Root(nullptr);
+			session->popup_target = nullptr;
+			session->dcomp_target.Root(session->root_visual);
+		} catch (const winrt::hresult_error &e) {
+			session->popup_target = nullptr;
+			Log(LOG_WARNING, "MuteAd: 호스트 composition 복귀 실패 (%s)",
+			    HrString(e.code().value).c_str());
+		}
 	} else {
-		session->popup_target.Reset();
+		session->popup_target = nullptr;
 	}
 	if (session->capture && session->host_window) {
-		session->capture->Stop();
-		if (!session->capture->Start(session->host_window, session->width, session->height))
-			Log(LOG_WARNING, "MuteAd: 호스트 WGC 캡처 복귀 실패");
+		if (session->capture->IsVisualMode()) {
+			if (session->capture->Width() != session->width ||
+			    session->capture->Height() != session->height)
+				session->capture->Resize(session->width, session->height);
+		} else {
+			session->capture->Stop();
+			if (!session->capture->Start(session->host_window, session->width, session->height))
+				Log(LOG_WARNING, "MuteAd: 호스트 WGC 캡처 복귀 실패");
+		}
 	}
 	EvaluateSleep(session);
 }
@@ -2948,8 +3023,11 @@ void WebViewRuntime::Impl::DestroyPopupWindowOnly(Session *session)
 	session->popup_client_w = 0;
 	session->popup_client_h = 0;
 	if (session->popup_target) {
-		session->popup_target->SetRoot(nullptr);
-		session->popup_target.Reset();
+		try {
+			session->popup_target.Root(nullptr);
+		} catch (...) {
+		}
+		session->popup_target = nullptr;
 	}
 	if (popup && IsWindow(popup))
 		DestroyWindow(popup);
@@ -3215,6 +3293,10 @@ void WebViewRuntime::SetSize(uint64_t session_id, uint32_t width, uint32_t heigh
 			// The popup keeps its own client size; OBS render stretches the captured popup to
 			// the configured source dimensions.
 			return;
+		}
+		if (session->root_visual) {
+			session->root_visual.Size(winrt::Windows::Foundation::Numerics::float2{
+				static_cast<float>(width), static_cast<float>(height)});
 		}
 		if (session->controller) {
 			RECT bounds{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};

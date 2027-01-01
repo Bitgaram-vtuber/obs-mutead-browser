@@ -19,6 +19,7 @@
 #include <winrt/Windows.Graphics.DirectX.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.UI.Composition.h>
 
 #include <array>
 #include <atomic>
@@ -101,6 +102,7 @@ struct WgcCapture::Core {
 
 	std::atomic<bool> enabled{true};
 	std::atomic<bool> running{false};
+	std::atomic<bool> visual_mode{false};
 	std::atomic<uint32_t> fps_limit{30};
 	std::atomic<uint32_t> width{0};
 	std::atomic<uint32_t> height{0};
@@ -143,6 +145,7 @@ struct WgcCapture::Core {
 	winrt::event_token frame_token{};
 	bool frame_handler_attached = false;
 	bool first_frame_logged = false;
+	bool first_publish_logged = false;
 	bool frame_size_warned = false;
 	bool pixel_probe_done = false;
 
@@ -166,6 +169,9 @@ struct WgcCapture::Core {
 	void ArchiveActiveSlotsLocked();
 	void OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sender);
 	bool Start(const std::shared_ptr<Core> &self, HWND hwnd, uint32_t w, uint32_t h);
+	bool StartFromVisual(const std::shared_ptr<Core> &self, void *visual_abi, uint32_t w, uint32_t h);
+	bool StartWithItem(const std::shared_ptr<Core> &self, const wgc::GraphicsCaptureItem &capture_item, HWND hwnd,
+			   uint32_t w, uint32_t h, bool from_visual);
 	bool Resize(const std::shared_ptr<Core> &self, uint32_t w, uint32_t h);
 	void Stop();
 	void SetEnabled(bool enable);
@@ -250,6 +256,7 @@ void WgcCapture::Core::DetachDeviceLocked(bool clear_retired)
 	// pool keeps its own reference to the device until the session is closed in Stop().
 	stopped = true;
 	running.store(false, std::memory_order_release);
+	visual_mode.store(false, std::memory_order_release);
 	published.store(0, std::memory_order_release);
 	if (frame_handler_attached) {
 		try {
@@ -480,12 +487,60 @@ void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sen
 	latest_slot.store(chosen, std::memory_order_release);
 	const uint64_t gen = generation.load(std::memory_order_relaxed);
 	published.store((gen << 4) | (static_cast<uint64_t>(chosen) + 1), std::memory_order_release);
-	sequence.fetch_add(1, std::memory_order_release);
+	const uint64_t published_seq = sequence.fetch_add(1, std::memory_order_release) + 1;
+	if (!first_publish_logged) {
+		first_publish_logged = true;
+		Log(LOG_INFO, "WGC: 첫 프레임 publish (slot=%d, gen=%llu, seq=%llu, %ux%u)", chosen,
+		    static_cast<unsigned long long>(gen), static_cast<unsigned long long>(published_seq), target_w,
+		    target_h);
+	}
 }
 
 bool WgcCapture::Core::Start(const std::shared_ptr<Core> &self, HWND hwnd, uint32_t w, uint32_t h)
 {
 	if (!hwnd || w == 0 || h == 0)
+		return false;
+	try {
+		wgc::GraphicsCaptureItem capture_item = CreateItemForWindow(hwnd);
+		if (!capture_item)
+			return false;
+		return StartWithItem(self, capture_item, hwnd, w, h, false);
+	} catch (const winrt::hresult_error &e) {
+		Log(LOG_ERROR, "WGC window 캡처 아이템 생성 실패: hr=%s (%s)", HrString(e.code().value).c_str(),
+		    WideToUtf8(e.message().c_str()).c_str());
+	} catch (...) {
+		Log(LOG_ERROR, "WGC window 캡처 아이템 생성 실패: 알 수 없는 예외");
+	}
+	return false;
+}
+
+bool WgcCapture::Core::StartFromVisual(const std::shared_ptr<Core> &self, void *visual_abi, uint32_t w, uint32_t h)
+{
+	if (!visual_abi || w == 0 || h == 0)
+		return false;
+	try {
+		// AddRef the ABI visual pointer and adopt the reference in a C++/WinRT Visual.
+		IUnknown *unknown = reinterpret_cast<IUnknown *>(visual_abi);
+		unknown->AddRef();
+		winrt::Windows::UI::Composition::Visual visual{unknown, winrt::take_ownership_from_abi};
+		wgc::GraphicsCaptureItem capture_item = wgc::GraphicsCaptureItem::CreateFromVisual(visual);
+		if (!capture_item)
+			return false;
+		return StartWithItem(self, capture_item, nullptr, w, h, true);
+	} catch (const winrt::hresult_error &e) {
+		Log(LOG_WARNING, "WGC visual 캡처 생성 실패(hr=%s): %s", HrString(e.code().value).c_str(),
+		    WideToUtf8(e.message().c_str()).c_str());
+	} catch (...) {
+		Log(LOG_WARNING, "WGC visual 캡처 생성 실패: 알 수 없는 예외");
+	}
+	return false;
+}
+
+bool WgcCapture::Core::StartWithItem(const std::shared_ptr<Core> &self,
+				     const wgc::GraphicsCaptureItem &capture_item, HWND hwnd, uint32_t w,
+				     uint32_t h, bool from_visual)
+{
+	if (!capture_item || w == 0 || h == 0)
 		return false;
 	try {
 		try {
@@ -504,6 +559,7 @@ bool WgcCapture::Core::Start(const std::shared_ptr<Core> &self, HWND hwnd, uint3
 		last_written = -1;
 		last_copy_tick = 0;
 		first_frame_logged = false;
+		first_publish_logged = false;
 		frame_size_warned = false;
 		pixel_probe_done = false;
 
@@ -545,13 +601,14 @@ bool WgcCapture::Core::Start(const std::shared_ptr<Core> &self, HWND hwnd, uint3
 		}
 
 		winrt_device = CreateWinRtDevice(device.Get());
-		item = CreateItemForWindow(hwnd);
+		item = capture_item;
 		if (!item)
 			return false;
-		const CropOrigin crop = ComputeCropOrigin(hwnd);
+		const CropOrigin crop = from_visual ? CropOrigin{} : ComputeCropOrigin(hwnd);
 		target_hwnd = hwnd;
 		crop_x = crop.x;
 		crop_y = crop.y;
+		visual_mode.store(from_visual, std::memory_order_release);
 		width.store(w, std::memory_order_release);
 		height.store(h, std::memory_order_release);
 
@@ -570,6 +627,7 @@ bool WgcCapture::Core::Start(const std::shared_ptr<Core> &self, HWND hwnd, uint3
 		last_copy_tick = 0;
 		stopped = false;
 		running.store(true, std::memory_order_release);
+		Log(LOG_INFO, "WGC: 캡처 시작 모드=%s (%ux%u)", from_visual ? "visual" : "window", w, h);
 		return true;
 	} catch (const winrt::hresult_error &e) {
 		Log(LOG_ERROR, "WGC 시작 실패: hr=%s (%s)", HrString(e.code().value).c_str(),
@@ -672,6 +730,7 @@ bool WgcCapture::Core::Resize(const std::shared_ptr<Core> &self, uint32_t w, uin
 		last_written = -1;
 		last_copy_tick = 0;
 		first_frame_logged = false;
+		first_publish_logged = false;
 		frame_size_warned = false;
 		pixel_probe_done = false;
 		cpu_staging.Reset();
@@ -715,6 +774,16 @@ WgcCapture::~WgcCapture()
 bool WgcCapture::Start(HWND hwnd, uint32_t width, uint32_t height)
 {
 	return core_ && core_->Start(core_, hwnd, width, height);
+}
+
+bool WgcCapture::StartFromVisual(void *visual_abi, uint32_t width, uint32_t height)
+{
+	return core_ && core_->StartFromVisual(core_, visual_abi, width, height);
+}
+
+bool WgcCapture::IsVisualMode() const
+{
+	return core_ && core_->visual_mode.load(std::memory_order_acquire);
 }
 
 void WgcCapture::DetachAndReleaseDevice()
