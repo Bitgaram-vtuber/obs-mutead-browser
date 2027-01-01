@@ -333,10 +333,10 @@ OBS 기본 상호작용 창 대신 속성 안의 **`상호작용 (한글 지원)
 
 | 지표 | 이전 | 현재 | 측정 기준 |
 | --- | --- | --- | --- |
-| 필터 초기화 속도 | **80.1 ms** (`.txt` 파싱) | **6.1 ms** (바이너리 캐시 복원) | **약 13× 빨라짐** *(Linux x86_64 release, 기본 목록 3종 ~150,366줄, 5회 중앙값)* |
+| 필터 초기화 속도 | **80.1 ms** (`.txt` 파싱) | **6.1 ms** (Linux) · **9 ms** (Windows 실측) | **약 13× 빨라짐** *(Linux x86_64 release 중앙값 / Windows OBS 33.0.3 로그 실측 `7,140,368 bytes` 캐시 복원 `9 ms`)* |
 | Rust 단위 테스트 | 20 / 20 | **전체 통과** | `cargo test --workspace --locked` *(CI Windows x64 기준)* |
 
-> ※ 필터 파싱 수치는 순수 Rust 코어의 Linux release 벤치마크입니다. 최신 `mutead.dll`·설치 파일 크기는 [Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)에서 확인하실 수 있습니다.
+> ※ `80.1 ms → 6.1 ms`는 순수 Rust 코어의 Linux release 벤치마크(기본 목록 3종 ~150,366줄, 5회 중앙값)이며, **`9 ms`**는 실제 Windows OBS Studio `33.0.3` 로그에서 측정한 바이너리 캐시 복원 수치입니다. 최신 `mutead.dll`·설치 파일 크기는 [Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)에서 확인하실 수 있습니다.
 
 ---
 
