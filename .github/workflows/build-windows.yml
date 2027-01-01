@@ -342,7 +342,26 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Write-Host "ISCC: $iscc"
           Write-Host "Version: $version"
-          & $iscc "/DMyAppVersion=$version" "/DSourceDir=$stage" "/DOutputDir=$dist" (Join-Path $env:GITHUB_WORKSPACE "installer\MuteAd.iss")
+
+          # Build the combined license screen text in RUNNER_TEMP so the portable package
+          # stays clean and license text is not duplicated in the repository.
+          $licensePath = Join-Path $env:RUNNER_TEMP "MuteAd-LICENSE-COMBINED.txt"
+          $header = @"
+          MuteAd is dual-licensed under BlueOak-1.0.0 OR GPL-2.0-or-later.
+          You may choose either license. When distributing compiled OBS Studio (libobs) plugin
+          binaries, use GPL-2.0-or-later. The full texts of both licenses follow below.
+          "@
+          $sep = "`r`n`r`n" + ("-" * 78) + "`r`n`r`n"
+          $licensing = (Get-Content -LiteralPath "LICENSING.md" -Raw -Encoding UTF8).TrimEnd()
+          $blueoak = (Get-Content -LiteralPath "LICENSE" -Raw -Encoding UTF8).TrimEnd()
+          $gpl = (Get-Content -LiteralPath "LICENSE-GPL-2.0-or-later" -Raw -Encoding UTF8).TrimEnd()
+          $combined = $header.TrimEnd() + "`r`n`r`n" + $licensing + $sep +
+            "Blue Oak Model License 1.0.0 (LICENSE)`r`n`r`n" + $blueoak + $sep +
+            "GNU General Public License v2.0 or later (LICENSE-GPL-2.0-or-later)`r`n`r`n" + $gpl + "`r`n"
+          [System.IO.File]::WriteAllText($licensePath, $combined, (New-Object System.Text.UTF8Encoding($true)))
+          Write-Host "Combined license text: $licensePath ($($combined.Length) chars)"
+
+          & $iscc "/DMyAppVersion=$version" "/DSourceDir=$stage" "/DOutputDir=$dist" "/DLicenseFilePath=$licensePath" (Join-Path $env:GITHUB_WORKSPACE "installer\MuteAd.iss")
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           $exe = Join-Path $dist "MuteAd-windows-x64-setup.exe"
           if (-not (Test-Path $exe)) { throw "MuteAd-windows-x64-setup.exe was not produced" }

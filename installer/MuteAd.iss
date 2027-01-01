@@ -39,6 +39,12 @@
   #define OutputDir "..\dist"
 #endif
 
+; Combined license text passed by CI via /DLicenseFilePath=... (defaults to the
+; dual-license overview when compiled manually).
+#ifndef LicenseFilePath
+  #define LicenseFilePath "..\LICENSING.md"
+#endif
+
 #define MyAppName "MuteAd Browser (Ad-Block)"
 #define MyAppPublisher "Bitgaram"
 #define MyAppURL "https://github.com/Bitgaram-vtuber/obs-mutead-browser"
@@ -87,7 +93,7 @@ AllowNoIcons=yes
 DisableWelcomePage=no
 DisableReadyPage=no
 DisableFinishedPage=no
-LicenseFile=..\LICENSE
+LicenseFile={#LicenseFilePath}
 WizardStyle=modern dynamic
 WizardSizePercent=120
 ; English is listed first, so any Windows UI language other than Korean falls
