@@ -4163,7 +4163,7 @@ void WebViewRuntime::ClearBrowsingData(std::function<void(bool success)> callbac
 		}).detach();
 		return;
 	}
-	const bool posted = impl_->PostTask([this, completion] { impl_->ClearBrowsingDataUI(completion); });
+	const bool posted = impl_->PostTask([this, completion] { impl_->ClearBrowsingDataUI(*completion); });
 	if (!posted) {
 		std::thread([completion] {
 			const bool ok = DeleteWebView2UserDataFolders();
