@@ -112,7 +112,7 @@ body:
     attributes:
       label: "이미 해 본 것 / Already tried"
       options:
-        - label: "최신 MuteAd 버전(v1.1.0 또는 최신 main 아티팩트)으로도 재현됩니다 / Reproduces on the latest MuteAd (v1.0.0 or latest main artifact)"
+        - label: "최신 MuteAd 버전(v1.1.0 또는 최신 main 아티팩트)으로도 재현됩니다 / Reproduces on the latest MuteAd (v1.1.0 or latest main artifact)"
           required: false
         - label: "`%LocalAppData%\\MuteAd` (WebView2 user data·filter-cache)를 삭제하고 다시 시도해 봤지만 재현됩니다 / Deleted `%LocalAppData%\\MuteAd` and it still reproduces"
           required: false

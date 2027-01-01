@@ -50,6 +50,7 @@ constexpr const char *kKeyStatsInfo = "mutead_stats_info";
 constexpr const char *kKeyLastUpdateInfo = "mutead_filter_last_update";
 constexpr const char *kKeyCurrentUrlInfo = "mutead_current_url";
 constexpr const char *kKeySaveCurrentUrl = "mutead_save_current_url";
+constexpr const char *kKeyReturnToSavedUrl = "mutead_return_saved_url";
 constexpr const char *kKeyInternalVolume = "internal_volume";
 
 // Holds the WGC capture object handed over by the WebView2 UI thread. Shared with the
@@ -151,6 +152,71 @@ std::string StatsText(MuteAdSource *data)
 	return buffer;
 }
 
+std::string NormalizeComparableUrl(std::string url)
+{
+	url = TrimCopy(url);
+	const size_t scheme = url.find("://");
+	if (scheme != std::string::npos) {
+		const size_t host_end = url.find('/', scheme + 3);
+		const size_t authority_end = host_end == std::string::npos ? url.size() : host_end;
+		for (size_t i = 0; i < authority_end; ++i) {
+			unsigned char c = static_cast<unsigned char>(url[i]);
+			if (c >= 'A' && c <= 'Z')
+				url[i] = static_cast<char>(c - 'A' + 'a');
+		}
+	}
+	while (url.size() > 1 && url.back() == '/')
+		url.pop_back();
+	return url;
+}
+
+std::string CompactUrlForDisplay(const std::string &url)
+{
+	std::string compact = TrimCopy(url);
+	if (compact.rfind("https://", 0) == 0)
+		compact.erase(0, 8);
+	else if (compact.rfind("http://", 0) == 0)
+		compact.erase(0, 7);
+	if (compact.rfind("www.", 0) == 0)
+		compact.erase(0, 4);
+	while (compact.size() > 1 && compact.back() == '/')
+		compact.pop_back();
+	return compact;
+}
+
+std::string ElideMiddleUtf8(const std::string &text, size_t max_bytes)
+{
+	if (text.size() <= max_bytes)
+		return text;
+	if (max_bytes < 8)
+		return text.substr(0, max_bytes);
+	const size_t keep = max_bytes - 3;
+	size_t head = keep / 2;
+	while (head > 0 && (static_cast<unsigned char>(text[head]) & 0xC0) == 0x80)
+		--head;
+	size_t tail_start = text.size() - (keep - (keep / 2));
+	while (tail_start < text.size() && (static_cast<unsigned char>(text[tail_start]) & 0xC0) == 0x80)
+		++tail_start;
+	return text.substr(0, head) + "..." + text.substr(tail_start);
+}
+
+bool ShouldShowUrlActions(MuteAdSource *data)
+{
+	if (!data || !data->shared)
+		return false;
+	std::string current = TrimCopy(data->shared->GetCurrentUrl());
+	if (current.empty())
+		return false;
+	std::string saved;
+	{
+		std::lock_guard<std::mutex> lock(data->settings_m);
+		saved = TrimCopy(data->url);
+	}
+	if (saved.empty())
+		saved = kDefaultUrl;
+	return NormalizeComparableUrl(current) != NormalizeComparableUrl(saved);
+}
+
 void SetInfoDescriptions(obs_properties_t *props, MuteAdSource *data)
 {
 	if (!props)
@@ -159,16 +225,22 @@ void SetInfoDescriptions(obs_properties_t *props, MuteAdSource *data)
 		obs_property_set_description(info, StatsText(data).c_str());
 	if (obs_property_t *info = obs_properties_get(props, kKeyLastUpdateInfo))
 		obs_property_set_description(info, FilterService::Instance().LastUpdateSummary().c_str());
+	const bool show_url_actions = ShouldShowUrlActions(data);
 	if (obs_property_t *info = obs_properties_get(props, kKeyCurrentUrlInfo)) {
-		std::string current;
-		if (data && data->shared)
-			current = data->shared->GetCurrentUrl();
-		if (current.empty() && data) {
-			std::lock_guard<std::mutex> lock(data->settings_m);
-			current = data->url;
+		if (show_url_actions) {
+			const std::string current = data->shared->GetCurrentUrl();
+			std::string description = std::string(obs_module_text("MuteAdSource.CurrentUrl")) + ": " +
+						  ElideMiddleUtf8(CompactUrlForDisplay(current), 64);
+			obs_property_set_description(info, description.c_str());
+		} else {
+			obs_property_set_description(info, "");
 		}
-		obs_property_set_description(info, current.c_str());
+		obs_property_set_visible(info, show_url_actions);
 	}
+	if (obs_property_t *save = obs_properties_get(props, kKeySaveCurrentUrl))
+		obs_property_set_visible(save, show_url_actions);
+	if (obs_property_t *back = obs_properties_get(props, kKeyReturnToSavedUrl))
+		obs_property_set_visible(back, show_url_actions);
 }
 
 void UpdateVisibility(MuteAdSource *data)
@@ -280,7 +352,8 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		const uint64_t id = data->session_id;
 		runtime.SetIsolatedAudio(id, isolated_audio, audio_profile);
 		if (url_changed) {
-			if (data->shared && data->shared->GetCurrentUrl() == url)
+			if (data->shared && NormalizeComparableUrl(data->shared->GetCurrentUrl()) ==
+						    NormalizeComparableUrl(url))
 				runtime.SetDesiredUrl(id, url);
 			else
 				runtime.SetUrl(id, url);
@@ -294,7 +367,8 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		runtime.SetInternalVolume(id, internal_volume);
 	} else {
 		if (url_changed) {
-			if (data->shared && data->shared->GetCurrentUrl() == url)
+			if (data->shared && NormalizeComparableUrl(data->shared->GetCurrentUrl()) ==
+						    NormalizeComparableUrl(url))
 				runtime.SetDesiredUrl(data->session_id, url);
 			else
 				runtime.SetUrl(data->session_id, url);
@@ -398,8 +472,11 @@ uint32_t SourceGetHeight(void *ptr)
 void SourceUpdate(void *ptr, obs_data_t *settings)
 {
 	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
-	if (data && settings)
+	if (data && settings) {
 		ApplySettings(data, settings, false);
+		if (data->source)
+			obs_source_update_properties(data->source);
+	}
 }
 
 void SourceActivate(void *ptr)
@@ -844,16 +921,9 @@ bool OnSaveCurrentUrlClicked(obs_properties_t *props, obs_property_t *property, 
 {
 	(void)property;
 	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
-	if (!data || !data->source)
+	if (!data || !data->source || !data->shared)
 		return false;
-	std::string current;
-	if (data->shared)
-		current = data->shared->GetCurrentUrl();
-	if (current.empty()) {
-		std::lock_guard<std::mutex> lock(data->settings_m);
-		current = data->url;
-	}
-	current = TrimCopy(current);
+	const std::string current = TrimCopy(data->shared->GetCurrentUrl());
 	if (current.empty())
 		return false;
 	obs_data_t *settings = obs_source_get_settings(data->source);
@@ -862,11 +932,29 @@ bool OnSaveCurrentUrlClicked(obs_properties_t *props, obs_property_t *property, 
 	obs_data_set_string(settings, kKeyUrl, current.c_str());
 	obs_source_update(data->source, settings);
 	obs_data_release(settings);
-	if (props) {
-		if (obs_property_t *info = obs_properties_get(props, kKeyCurrentUrlInfo))
-			obs_property_set_description(info, current.c_str());
-	}
+	SetInfoDescriptions(props, data);
 	Log(LOG_INFO, "MuteAd: 현재 주소를 소스 URL로 저장했습니다");
+	return true;
+}
+
+bool OnReturnToSavedUrlClicked(obs_properties_t *props, obs_property_t *property, void *ptr)
+{
+	(void)property;
+	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
+	if (!data || !data->session_id)
+		return false;
+	std::string saved;
+	{
+		std::lock_guard<std::mutex> lock(data->settings_m);
+		saved = TrimCopy(data->url);
+	}
+	if (saved.empty())
+		saved = kDefaultUrl;
+	WebViewRuntime::Instance().SetUrl(data->session_id, saved);
+	if (data->shared)
+		data->shared->SetCurrentUrl(saved);
+	SetInfoDescriptions(props, data);
+	Log(LOG_INFO, "MuteAd: 저장된 소스 URL로 돌아갑니다");
 	return true;
 }
 
@@ -911,11 +999,13 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 	obs_properties_t *props = obs_properties_create();
 
 	obs_properties_add_text(props, kKeyUrl, obs_module_text("MuteAdSource.Url"), OBS_TEXT_DEFAULT);
-	obs_property_t *current_url = obs_properties_add_text(
-		props, kKeyCurrentUrlInfo, obs_module_text("MuteAdSource.CurrentUrl"), OBS_TEXT_INFO);
+	obs_property_t *current_url = obs_properties_add_text(props, kKeyCurrentUrlInfo, "", OBS_TEXT_INFO);
 	obs_property_text_set_info_type(current_url, OBS_TEXT_INFO_NORMAL);
 	obs_properties_add_button2(props, kKeySaveCurrentUrl, obs_module_text("MuteAdSource.SaveCurrentUrl"),
 				   OnSaveCurrentUrlClicked, data);
+	obs_properties_add_button2(props, kKeyReturnToSavedUrl,
+				   obs_module_text("MuteAdSource.ReturnToSavedUrl"),
+				   OnReturnToSavedUrlClicked, data);
 	obs_properties_add_int(props, kKeyWidth, obs_module_text("MuteAdSource.Width"), kMinWidth, kMaxWidth, 1);
 	obs_properties_add_int(props, kKeyHeight, obs_module_text("MuteAdSource.Height"), kMinHeight, kMaxHeight, 1);
 	obs_properties_add_int(props, kKeyFps, obs_module_text("MuteAdSource.Fps"), kMinFps, kMaxFps, 1);
