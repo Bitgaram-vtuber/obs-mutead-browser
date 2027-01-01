@@ -420,7 +420,7 @@ private:
 	struct ClearState {
 		std::mutex mutex;
 		bool done = false;
-		bool success = false;
+		BrowsingDataClearResult result = BrowsingDataClearResult::Failed;
 	};
 
 	void applyStyle()
@@ -662,11 +662,12 @@ private:
 		result_message_->setText(T("MuteAd.ClearData.Clearing", "Clearing..."));
 		result_ok_button_->setEnabled(false);
 		clear_timer_->start();
-		WebViewRuntime::Instance().ClearBrowsingData([state](bool success) {
-			std::lock_guard<std::mutex> lock(state->mutex);
-			state->done = true;
-			state->success = success;
-		});
+		WebViewRuntime::Instance().ClearBrowsingData(
+			[state](BrowsingDataClearResult result) {
+				std::lock_guard<std::mutex> lock(state->mutex);
+				state->done = true;
+				state->result = result;
+			});
 	}
 
 	void PollClear()
@@ -674,22 +675,29 @@ private:
 		if (!clear_state_)
 			return;
 		bool done = false;
-		bool success = false;
+		BrowsingDataClearResult result = BrowsingDataClearResult::Failed;
 		{
 			std::lock_guard<std::mutex> lock(clear_state_->mutex);
 			done = clear_state_->done;
-			success = clear_state_->success;
+			result = clear_state_->result;
 		}
 		if (!done)
 			return;
 		clear_timer_->stop();
-		if (success) {
+		if (result == BrowsingDataClearResult::Cleared) {
 			result_icon_->setText(QString::fromUtf8("✓"));
 			result_icon_->setStyleSheet(
 				QStringLiteral("font-size: 28px; font-weight: 600; color: #5FB989;"));
 			result_message_->setText(T(
 				"MuteAd.ClearData.Success",
 				"All cleared! You can sign in again whenever you're ready."));
+		} else if (result == BrowsingDataClearResult::NoActiveSource) {
+			result_icon_->setText(QStringLiteral("i"));
+			result_icon_->setStyleSheet(
+				QStringLiteral("font-size: 28px; font-weight: 600; color: #9AA0A9;"));
+			result_message_->setText(T(
+				"MuteAd.ClearData.NoActiveSource",
+				"No active MuteAd source is currently open. Open one MuteAd source and try again."));
 		} else {
 			result_icon_->setText(QStringLiteral("!"));
 			result_icon_->setStyleSheet(

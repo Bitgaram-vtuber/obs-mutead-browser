@@ -22,6 +22,8 @@ namespace mutead {
 
 enum class SleepMode { Auto = 0, Always = 1, Off = 2 };
 
+enum class BrowsingDataClearResult { Cleared = 0, NoActiveSource = 1, Failed = 2 };
+
 inline SleepMode ParseSleepMode(const std::string &value)
 {
 	if (value == "always")
@@ -173,9 +175,9 @@ public:
 	void ToggleInteractWindow(uint64_t session_id);
 
 	// Clears all WebView2 browsing data (logins/cookies/cache) for active sessions via
-	// ICoreWebView2Profile2::ClearBrowsingDataAll, or removes the local WebView2 user-data
-	// folders when no WebView2 source is active. Never touches filter settings/cache.
-	void ClearBrowsingData(std::function<void(bool success)> callback);
+	// ICoreWebView2Profile2::ClearBrowsingDataAll. Returns NoActiveSource without touching
+	// any files when no WebView2 source is active. Never touches filter settings/cache.
+	void ClearBrowsingData(std::function<void(BrowsingDataClearResult result)> callback);
 
 private:
 	struct Impl;
