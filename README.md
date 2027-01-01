@@ -307,7 +307,7 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
 ## ❓ 자주 묻는 질문 (FAQ)
 
 **Q. 정말 0원 무료인가요?**
-네! 완전 무료이고 오픈소스(`BlueOak-1.0.0`)입니다.
+네! 완전 무료이고 오픈소스(`BlueOak-1.0.0 OR GPL-2.0-or-later`)입니다.
 
 **Q. 치지직 광고도 정말 막히나요?**
 네! 기본 ON으로 들어 있는 **`치지직 광고 제거 스크립트 사용 (crackle)`**(`도구 → MuteAd 설정...`)이 `GFP Video Ad Schedule` · `Naver SSP Waterfall` · `/seoraksan` 응답을 처리해 줍니다. 다만 치지직이 광고 구조를 변경하면 일시적으로 다시 뜰 수 있으며, 상류 `crackle` 업데이트를 로컬 캐시가 자동으로 받아 대응합니다.
@@ -342,7 +342,11 @@ OBS 기본 상호작용 창 대신 속성 안의 **`상호작용 (한글 지원)
 
 ## 📜 출처 · 라이선스 · 진심으로 감사한 분들
 
-> **MuteAd 본체 라이선스:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)** (`Copyright (c) 2026 Bitgaram`)
+> **MuteAd 본체 라이선스 (이중 라이선스):** **`BlueOak-1.0.0 OR GPL-2.0-or-later`** (`Copyright (c) 2026 Bitgaram`)
+> - **독립 코드 · 일반 사용:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)**
+> - **OBS Studio(`libobs`) 플러그인 링크 · 바이너리 배포:** **[GNU GPL v2.0 or later (GPL-2.0-or-later)](LICENSE-GPL-2.0-or-later)**
+>
+> *원래 지키고 싶었던 읽기 쉽고 따뜻한 **`BlueOak-1.0.0`**을 기본으로 두면서, OBS Studio(`libobs`)와도 매끄럽게 어울리도록 **`GPL-2.0-or-later`**를 함께 열어 두었습니다.*
 >
 > MuteAd는 `obs-browser`, `obs-plugintemplate` 등 GPL 라이선스의 OBS 소스 코드를 복사·포크·파생하지 않고, 공개된 `libobs` 플러그인 API만 사용해 독립적으로 작성했습니다.
 
