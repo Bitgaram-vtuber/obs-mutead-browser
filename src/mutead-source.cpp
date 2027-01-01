@@ -3,6 +3,7 @@
 #include "mutead-source.hpp"
 
 #include "audio-capture.hpp"
+#include "filter-service.hpp"
 #include "settings-dialog.hpp"
 #include "util.hpp"
 #include "webview-runtime.hpp"
