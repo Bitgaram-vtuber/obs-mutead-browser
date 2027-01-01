@@ -361,6 +361,7 @@ OBS 기본 상호작용 창 대신 속성 안의 **`상호작용 (한글 지원)
 | 구성 요소 | 버전 | 라이선스 | 용도 |
 | --- | --- | --- | --- |
 | **[OBS Studio (`libobs` · `obs-frontend-api`)](https://github.com/obsproject/obs-studio)** | 33.x | GPL-2.0-or-later | 동적 로드 플러그인 공개 API · 설정 메뉴 |
+| **[Qt 6](https://www.qt.io/)** *(OBS SDK 제공)* | 6.x | LGPL-3.0 / GPL-3.0 | 전용 설정 창(`도구 → MuteAd 설정...`) UI |
 | **[Microsoft Edge WebView2 SDK / Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)** | 1.0.4443.33 / 시스템 | Microsoft Software License Terms | 시스템 브라우저 임베드 *(런타임 미번들)* |
 | **[`brave/adblock-rust`](https://github.com/brave/adblock-rust)** | 0.14.0 | MPL-2.0 | 네트워크·코스메틱·스크립틀릿 광고 차단 엔진 |
 | **[`arc-swap`](https://github.com/vorner/arc-swap)** | 1.7 | MIT OR Apache-2.0 | 락 없는 전역 필터 엔진 스냅샷 교체 |
@@ -381,11 +382,22 @@ MuteAd는 아래 목록을 **저장소나 배포 압축파일에 포함·재배�
 | **EasyList** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easylist.txt` |
 | **EasyPrivacy** | ON | [EasyList authors](https://easylist.to/) | `https://easylist.to/easylist/easyprivacy.txt` |
 | **uBlock Filters / Badware** | OFF | [uBlock Origin (`uAssets`)](https://github.com/uBlockOrigin/uAssets) | `https://ublockorigin.github.io/uAssets/filters/badware.txt` |
+| **uBlock Origin 필터 목록 (스토어)** | 선택 | [uBlock Origin (`assets.json`)](https://github.com/gorhill/uBlock) | `https://raw.githubusercontent.com/gorhill/uBlock/master/assets/assets.json` |
+| **AdGuard 필터 목록 (스토어)** | 선택 | [AdGuard (`filters.json`)](https://github.com/AdguardTeam/AdguardFilters) | `https://filters.adtidy.org/extension/ublock/filters.json` |
 
 ### 진심으로 감사한 분들 🙏
-**OBS Project · Brave(`adblock-rust`) · FilteringDev(`filterslists-KO` · `crackle`) · EasyList/EasyPrivacy · uBlock Origin(`uAssets`) · Rust 생태계 · Inno Setup(Jordan Russell & Martijn Laan) · Microsoft Edge WebView2 팀 · GitHub Actions**, 그리고 `MuteAd`를 직접 써 주시고 제보와 응원을 남겨 주신 모든 스트리머·사용자분들께 진심으로 감사드립니다!
+- **OBS Project** — 방송의 중심을 지켜 주고 공개 `libobs`·`obs-frontend-api` API를 열어 주신 덕분에 `MuteAd`가 탄생할 수 있었습니다.
+- **Brave (`adblock-rust`)** — 빠르고 안정적인 네트워크·코스메틱·스크립틀릿 광고 차단 엔진을 오픈소스로 만들어 주셔서 감사합니다.
+- **FilteringDev (`filterslists-KO` · `crackle`)** — 한국 환경에 딱 맞는 통합 필터 목록과 치지직 광고 제거 스크립트를 꾸준히 관리해 주셔서 진심으로 감사합니다.
+- **EasyList / EasyPrivacy** — 전 세계 웹 광고·추적 차단의 표준이 되어 준 오래된 노력에 감사드립니다.
+- **uBlock Origin (`uAssets` · `assets.json`)** — 수많은 유용한 필터 목록과 공개 카탈로그(`assets.json`)를 유지해 주셔서 감사합니다.
+- **AdGuard (`filters.json`)** — 필터 스토어에서 폭넓은 지역·목적별 필터를 쉽게 찾을 수 있게 공개해 주셔서 감사합니다.
+- **Qt 6 · Rust 생태계 (`arc-swap` · `serde` · `cbindgen`)** — 깔끔한 설정 창 UI와 안전한 코어를 만들 수 있게 해 준 모든 오픈소스 기여자분들께 감사합니다.
+- **Inno Setup (Jordan Russell & Martijn Laan)** — 가볍고 믿음직한 Windows 설치 프로그램을 무료로 제공해 주셔서 감사합니다.
+- **Microsoft Edge WebView2 팀 · GitHub Actions** — 시스템 브라우저 임베드 환경과 자동 빌드·테스트 기반을 지원해 주셔서 감사합니다.
+- **그리고 `MuteAd`를 직접 써 주시고 제보와 응원을 남겨 주신 모든 스트리머·사용자분들께 진심으로 감사드립니다!** 💛
 
 - **참고한 공개 논의:** [OBS 공식 포럼 — Adblock on Browser Source (2016~2022)](https://obsproject.com/forum/threads/adblock-on-browser-source.60222/)
 - **상표 고지:** OBS Studio, Microsoft Edge, WebView2는 각 소유자의 상표입니다. 이 프로젝트는 OBS Project 또는 Microsoft와 제휴되거나 공식 보증된 프로젝트가 아닙니다.
 
-관련 문서: [ARCHITECTURE.md](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSE](LICENSE) · [English README](README.en.md)
+관련 문서: [ARCHITECTURE.md](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSING.md](LICENSING.md) · [LICENSE](LICENSE) · [LICENSE-GPL-2.0-or-later](LICENSE-GPL-2.0-or-later) · [English README](README.en.md)
