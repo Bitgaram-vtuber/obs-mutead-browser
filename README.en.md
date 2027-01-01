@@ -244,10 +244,10 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
 Per OBS's [Legacy Plugin Developer Info](https://obsproject.com/kb/legacy-plugin-developer-info), **`OBS 34.0` drops the legacy `C:\Program Files\obs-studio\obs-plugins\64bit\` path**. MuteAd installs to the official **`C:\ProgramData\obs-studio\plugins\mutead\`** location.
 
 ### Option A · Installer (Recommended)
-1. Download **`MuteAd-windows-x64-setup.exe`** from the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest).
+1. Download **[⬇️ `MuteAd-windows-x64-setup.exe` directly](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64-setup.exe)** *(or browse release notes on the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)).*
 2. Run it — it installs automatically to **`C:\ProgramData\obs-studio\plugins\mutead\`** and gently prompts you if OBS is still running.
 3. Since the installer is unsigned, Windows **SmartScreen** may show a blue prompt — click **More info → Run anyway**.
-4. To uninstall later, use **Windows Settings → Apps → Installed apps → `MuteAd Browser (Ad-Block)`** *(with an option to also remove saved settings and caches).*
+4. To uninstall later, use **Windows Settings → Apps → Installed apps → `MuteAd`** *(with an option to also remove saved settings and caches).*
 
 ### Option B · Portable ZIP
 1. Download **[`MuteAd-windows-x64.zip`](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/MuteAd-windows-x64.zip)**.
@@ -267,7 +267,7 @@ Per OBS's [Legacy Plugin Developer Info](https://obsproject.com/kb/legacy-plugin
    └── README.md
    ```
 4. Restart OBS and add **`+` → `MuteAd Browser (Ad-Block)`**. Manage filters, exceptions, stats, and the Chzzk toggle from **`Tools → MuteAd Settings...`**.
-5. **To uninstall later (optional):** No digging through folders — download **`Uninstall-MuteAd.bat`** from the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest) for a guided EN/KO plugin-only or full clean removal.
+5. **To uninstall later (optional):** No digging through folders — download **[⬇️ `Uninstall-MuteAd.bat` directly](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest/download/Uninstall-MuteAd.bat)** for a guided EN/KO plugin-only or full clean removal. *(All assets are on the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest).)*
 
 ---
 
