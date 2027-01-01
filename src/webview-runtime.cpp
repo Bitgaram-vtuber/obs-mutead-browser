@@ -3680,8 +3680,10 @@ void WebViewRuntime::SetUrl(uint64_t session_id, const std::string &url)
 		Session *session = impl_->FindSession(session_id);
 		if (!session)
 			return;
+		const std::string from = !session->current_url.empty() ? session->current_url : session->desired_url;
 		session->desired_url = url;
 		impl_->ResetRecovery(session);
+		Log(LOG_INFO, "MuteAd: SetUrl 이동 시작 (%s -> %s)", from.c_str(), url.c_str());
 		if (!session->webview)
 			return;
 		const std::string script = FilterService::Instance().PageScriptForUrl(url);

@@ -351,13 +351,8 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		// re-apply every setting to the fresh session afterwards.
 		const uint64_t id = data->session_id;
 		runtime.SetIsolatedAudio(id, isolated_audio, audio_profile);
-		if (url_changed) {
-			if (data->shared && NormalizeComparableUrl(data->shared->GetCurrentUrl()) ==
-						    NormalizeComparableUrl(url))
-				runtime.SetDesiredUrl(id, url);
-			else
-				runtime.SetUrl(id, url);
-		}
+		if (url_changed)
+			runtime.SetUrl(id, url);
 		runtime.SetSize(id, width, height);
 		runtime.SetFpsLimit(id, fps);
 		runtime.SetCustomCss(id, css);
@@ -366,13 +361,8 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		runtime.SetSleepMode(id, sleep_mode);
 		runtime.SetInternalVolume(id, internal_volume);
 	} else {
-		if (url_changed) {
-			if (data->shared && NormalizeComparableUrl(data->shared->GetCurrentUrl()) ==
-						    NormalizeComparableUrl(url))
-				runtime.SetDesiredUrl(data->session_id, url);
-			else
-				runtime.SetUrl(data->session_id, url);
-		}
+		if (url_changed)
+			runtime.SetUrl(data->session_id, url);
 		if (size_changed)
 			runtime.SetSize(data->session_id, width, height);
 		if (fps_changed)
@@ -929,9 +919,17 @@ bool OnSaveCurrentUrlClicked(obs_properties_t *props, obs_property_t *property, 
 	obs_data_t *settings = obs_source_get_settings(data->source);
 	if (!settings)
 		return false;
+	// Adopt the already-loaded page: update the saved URL first so the normal settings
+	// update path does not treat this as a URL navigation change.
+	{
+		std::lock_guard<std::mutex> lock(data->settings_m);
+		data->url = current;
+	}
 	obs_data_set_string(settings, kKeyUrl, current.c_str());
 	obs_source_update(data->source, settings);
 	obs_data_release(settings);
+	if (data->session_id)
+		WebViewRuntime::Instance().SetDesiredUrl(data->session_id, current);
 	SetInfoDescriptions(props, data);
 	Log(LOG_INFO, "MuteAd: 현재 주소를 소스 URL로 저장했습니다");
 	return true;
