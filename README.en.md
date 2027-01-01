@@ -318,13 +318,13 @@ Yes! It uses standard **Direct3D 11 + WGC** with no vendor-specific code (NVIDIA
 > - **Standalone code & general use:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)**
 > - **OBS Studio (`libobs`) plugin linking & binary distribution:** **[GNU GPL v2.0 or later (GPL-2.0-or-later)](LICENSE-GPL-2.0-or-later)**
 >
-> *Kept **`BlueOak-1.0.0`** as the friendly, easy-to-read default, while also offering **`GPL-2.0-or-later`** for smooth compatibility with OBS Studio (`libobs`).*
+> *Kept **`BlueOak-1.0.0`** as the friendly, easy-to-read default, while also offering **`GPL-2.0-or-later`** to properly comply with OBS Studio (`libobs`, `GPL-2.0+`) licensing requirements.*
 >
 > Independently built against the public `libobs` plugin API — no GPL code from `obs-browser` or `obs-plugintemplate` was copied or forked.
 
 > [!NOTE]
 > **Three quick requests (beyond the legal license):**
-> 1. **Keep attribution & license intact** — accidentally missed it? Just add it within **30 days** and we're completely good!
+> 1. **Keep attribution & license intact** — include `LICENSE`, `LICENSE-GPL-2.0-or-later`, or a link to `https://blueoakcouncil.org/license/1.0.0` when redistributing. Accidentally missed it? Just add it within **30 days** and we're completely good! *(under BlueOak-1.0.0)*
 > 2. **Use it for good** — anything that genuinely helps streamers, viewers, or developers makes this worth it.
 > 3. **Share feedback or improvements** — GPU test reports (NVIDIA/AMD/Win10–11) and ideas are always welcome in [Issues](https://github.com/Bitgaram-vtuber/obs-mutead-browser/issues)!
 
