@@ -29,7 +29,7 @@ env:
   INNO_SETUP_VERSION: "7.1.1"
   INNO_SETUP_SHA256: "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
   # Installer version used when no workflow_dispatch input / git tag / newer Cargo.toml is available.
-  MUTEAD_FALLBACK_VERSION: "1.1.1"
+  MUTEAD_FALLBACK_VERSION: "1.1.2"
 
 jobs:
   test:
@@ -39,7 +39,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -47,7 +47,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo registry and build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -62,7 +62,7 @@ jobs:
 
       - name: Cache cbindgen
         id: cbindgen-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cbindgen.exe
           key: cbindgen-${{ env.CBINDGEN_VERSION }}-windows-v1
@@ -99,7 +99,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set OBS workspace paths
         run: |
@@ -116,7 +116,7 @@ jobs:
 
       - name: Cache OBS SDK (deps + installed libobs)
         id: obs-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ github.workspace }}/../obs/src/obs-studio-${{ env.OBS_VERSION }}/.deps
@@ -124,7 +124,7 @@ jobs:
           key: obs-${{ env.OBS_VERSION }}-deps-${{ env.OBS_DEPS_VERSION }}-v1
 
       - name: Cache Cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -372,7 +372,7 @@ jobs:
       # so downloading the artifact yields a single clean MuteAd-windows-x64.zip
       # (obs-studio/plugins/mutead/... at the zip root, no nested double zip).
       - name: Upload MuteAd-windows-x64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: MuteAd-windows-x64
           path: package/
@@ -380,7 +380,7 @@ jobs:
           retention-days: 30
 
       - name: Upload MuteAd-windows-x64-setup artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: MuteAd-windows-x64-setup
           path: dist/MuteAd-windows-x64-setup.exe
