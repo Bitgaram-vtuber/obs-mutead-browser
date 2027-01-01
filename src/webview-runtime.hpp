@@ -172,6 +172,11 @@ public:
 	// sleeping WebView2 session immediately when opening. Safe to call from any thread.
 	void ToggleInteractWindow(uint64_t session_id);
 
+	// Clears all WebView2 browsing data (logins/cookies/cache) for active sessions via
+	// ICoreWebView2Profile2::ClearBrowsingDataAll, or removes the local WebView2 user-data
+	// folders when no WebView2 source is active. Never touches filter settings/cache.
+	void ClearBrowsingData(std::function<void(bool success)> callback);
+
 private:
 	struct Impl;
 	explicit WebViewRuntime(std::unique_ptr<Impl> impl);

@@ -26,9 +26,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <atomic>
 #include <map>
 #include <new>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -77,6 +79,65 @@ constexpr wchar_t kBrowserArguments[] =
 	L"--autoplay-policy=no-user-gesture-required --disable-breakpad --disable-domain-reliability "
 	L"--disable-client-side-phishing-detection --disable-component-extensions-with-background-pages "
 	L"--no-pings --disable-background-mode";
+
+bool DeleteDirectoryTree(const std::wstring &path)
+{
+	DWORD attrs = GetFileAttributesW(path.c_str());
+	if (attrs == INVALID_FILE_ATTRIBUTES)
+		return true;
+	if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+		SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+		return DeleteFileW(path.c_str()) != 0 || GetLastError() == ERROR_FILE_NOT_FOUND;
+	}
+	std::wstring pattern = path + L"\\*";
+	WIN32_FIND_DATAW entry{};
+	HANDLE find = FindFirstFileW(pattern.c_str(), &entry);
+	if (find == INVALID_HANDLE_VALUE) {
+		const DWORD error = GetLastError();
+		if (error == ERROR_FILE_NOT_FOUND)
+			return RemoveDirectoryW(path.c_str()) != 0 || GetLastError() == ERROR_PATH_NOT_FOUND;
+		return false;
+	}
+	bool ok = true;
+	do {
+		if (wcscmp(entry.cFileName, L".") == 0 || wcscmp(entry.cFileName, L"..") == 0)
+			continue;
+		const std::wstring child = path + L"\\" + entry.cFileName;
+		if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			if (!DeleteDirectoryTree(child))
+				ok = false;
+		} else {
+			SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+			if (!DeleteFileW(child.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
+				ok = false;
+		}
+	} while (FindNextFileW(find, &entry));
+	FindClose(find);
+	if (!ok)
+		return false;
+	return RemoveDirectoryW(path.c_str()) != 0 || GetLastError() == ERROR_PATH_NOT_FOUND;
+}
+
+bool DeleteWebView2UserDataFolders()
+{
+	bool ok = DeleteDirectoryTree(LocalAppDataMuteAd(L"WebView2"));
+	const std::wstring parent = LocalAppDataMuteAd(L"");
+	if (!parent.empty()) {
+		WIN32_FIND_DATAW entry{};
+		HANDLE find = FindFirstFileW((parent + L"\\WebView2-isolated-*").c_str(), &entry);
+		if (find != INVALID_HANDLE_VALUE) {
+			do {
+				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+					const std::wstring child = parent + L"\\" + entry.cFileName;
+					if (!DeleteDirectoryTree(child))
+						ok = false;
+				}
+			} while (FindNextFileW(find, &entry));
+			FindClose(find);
+		}
+	}
+	return ok;
+}
 
 bool StartsWithNoCase(const std::string &text, const char *prefix)
 {
@@ -880,6 +941,7 @@ struct WebViewRuntime::Impl {
 	void EvaluateSleep(Session *session);
 	void ResetRecovery(Session *session);
 	void UpdateBrowserProcessId();
+	void ClearBrowsingDataUI(std::function<void(bool)> callback);
 
 	// Track A / Track B helpers (UI thread only).
 	static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -3494,6 +3556,65 @@ void WebViewRuntime::Impl::CloseInteractWindow(Session *session)
 	EvaluateSleep(session);
 }
 
+void WebViewRuntime::Impl::ClearBrowsingDataUI(std::function<void(bool)> callback)
+{
+	size_t active_sessions = 0;
+	std::set<ICoreWebView2Profile *> seen_profiles;
+	std::vector<ComPtr<ICoreWebView2Profile2>> profiles;
+	for (auto &entry : sessions) {
+		Session *session = entry.second.get();
+		if (!session || !session->webview)
+			continue;
+		++active_sessions;
+		ComPtr<ICoreWebView2_13> webview13;
+		if (FAILED(session->webview.As(&webview13)) || !webview13)
+			continue;
+		ComPtr<ICoreWebView2Profile> profile;
+		if (FAILED(webview13->get_Profile(&profile)) || !profile)
+			continue;
+		ComPtr<ICoreWebView2Profile2> profile2;
+		if (FAILED(profile.As(&profile2)) || !profile2)
+			continue;
+		if (!seen_profiles.insert(profile.Get()).second)
+			continue;
+		profiles.push_back(profile2);
+	}
+	if (active_sessions == 0) {
+		auto completion = std::make_shared<std::function<void(bool)>>(std::move(callback));
+		std::thread([completion] {
+			const bool ok = DeleteWebView2UserDataFolders();
+			if (completion && *completion)
+				(*completion)(ok);
+		}).detach();
+		return;
+	}
+	if (profiles.empty()) {
+		if (callback)
+			callback(false);
+		return;
+	}
+	auto remaining = std::make_shared<size_t>(profiles.size());
+	auto success = std::make_shared<std::atomic<bool>>(true);
+	auto keep_alive = std::make_shared<std::vector<ComPtr<ICoreWebView2Profile2>>>(std::move(profiles));
+	auto completion = std::make_shared<std::function<void(bool)>>(std::move(callback));
+	for (const auto &profile : *keep_alive) {
+		auto handler = Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+			[keep_alive, remaining, success, completion](HRESULT error_code) -> HRESULT {
+				if (FAILED(error_code))
+					success->store(false);
+				if (--(*remaining) == 0 && completion && *completion)
+					(*completion)(success->load());
+				return S_OK;
+			});
+		const HRESULT hr = profile->ClearBrowsingDataAll(handler.Get());
+		if (FAILED(hr)) {
+			success->store(false);
+			if (--(*remaining) == 0 && completion && *completion)
+				(*completion)(success->load());
+		}
+	}
+}
+
 WebViewRuntime &WebViewRuntime::Instance()
 {
 	static WebViewRuntime instance(std::make_unique<Impl>());
@@ -4029,6 +4150,27 @@ void WebViewRuntime::ToggleInteractWindow(uint64_t session_id)
 		else
 			impl_->OpenInteractWindow(session);
 	});
+}
+
+void WebViewRuntime::ClearBrowsingData(std::function<void(bool success)> callback)
+{
+	auto completion = std::make_shared<std::function<void(bool)>>(std::move(callback));
+	if (!Available()) {
+		std::thread([completion] {
+			const bool ok = DeleteWebView2UserDataFolders();
+			if (completion && *completion)
+				(*completion)(ok);
+		}).detach();
+		return;
+	}
+	const bool posted = impl_->PostTask([this, completion] { impl_->ClearBrowsingDataUI(completion); });
+	if (!posted) {
+		std::thread([completion] {
+			const bool ok = DeleteWebView2UserDataFolders();
+			if (completion && *completion)
+				(*completion)(ok);
+		}).detach();
+	}
 }
 
 } // namespace mutead

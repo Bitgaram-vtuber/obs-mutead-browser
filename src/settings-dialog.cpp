@@ -14,6 +14,7 @@
 #include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QByteArray>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
@@ -35,9 +36,13 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QPoint>
 #include <QProgressBar>
+#include <QRect>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QShowEvent>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStackedWidget>
 #include <QStringList>
@@ -372,6 +377,342 @@ bool IsNewerVersion(const std::string &candidate, const std::string &current)
 		return cminor > nminor;
 	return cpatch > npatch;
 }
+
+class ClearBrowserDataDialog : public QDialog {
+public:
+	explicit ClearBrowserDataDialog(QWidget *parent) : QDialog(parent)
+	{
+		setObjectName(QStringLiteral("clearDataDialog"));
+		setWindowTitle(T("MuteAd.Settings.ClearBrowserData", "Clear browser login & cookies"));
+		setModal(true);
+		setFixedWidth(420);
+		applyStyle();
+
+		auto *root = new QVBoxLayout(this);
+		root->setContentsMargins(16, 16, 16, 16);
+		root->setSpacing(0);
+		stack_ = new QStackedWidget(this);
+		stack_->addWidget(buildIntroPage());
+		stack_->addWidget(buildConfirmPage());
+		stack_->addWidget(buildResultPage());
+		root->addWidget(stack_);
+
+		clear_timer_ = new QTimer(this);
+		clear_timer_->setInterval(100);
+		connect(clear_timer_, &QTimer::timeout, this, [this] { PollClear(); });
+		adjustSize();
+	}
+
+protected:
+	void showEvent(QShowEvent *event) override
+	{
+		QDialog::showEvent(event);
+		if (QWidget *p = parentWidget()) {
+			QWidget *window = p->window();
+			const QPoint center = window->geometry().center();
+			QRect g = geometry();
+			g.moveCenter(center);
+			move(g.topLeft());
+		}
+	}
+
+private:
+	struct ClearState {
+		std::mutex mutex;
+		bool done = false;
+		bool success = false;
+	};
+
+	void applyStyle()
+	{
+		setStyleSheet(QString::fromUtf8(R"QSS(
+			QDialog#clearDataDialog { background-color: #1C1D21; }
+			QLabel { color: #F1F2F4; font-size: 13px; }
+			QLabel#clearStepCount { color: #6E747E; font-size: 11px; }
+			QLabel#clearStepDotsAccent { color: #6378D6; font-size: 12px; }
+			QLabel#clearStepDotsWarning { color: #E06C75; font-size: 12px; }
+			QLabel#clearTitle { font-size: 15px; font-weight: 600; color: #F1F2F4; }
+			QLabel#clearBody { font-size: 12px; color: #9AA0A9; }
+			QFrame#clearSummaryCard { background-color: #24262B; border: 1px solid #2B2E35; border-radius: 10px; }
+			QFrame#clearWarningCard { background-color: #24262B; border: 1px solid #5C3238; border-radius: 10px; }
+			QLabel#clearDotRose { background-color: #E06C75; border-radius: 4px; }
+			QLabel#clearDotGreen { background-color: #5FB989; border-radius: 4px; }
+			QLabel#clearSummaryLabel { font-size: 12px; font-weight: 600; color: #F1F2F4; }
+			QLabel#clearSummaryValue { font-size: 12px; color: #9AA0A9; }
+			QLabel#clearResultMessage { font-size: 13px; color: #F1F2F4; }
+			QCheckBox { color: #F1F2F4; font-size: 12px; spacing: 8px; }
+			QPushButton#clearNeutralButton { background-color: #2B2E35; color: #F1F2F4; border: 1px solid #3A3E46; border-radius: 7px; padding: 8px 14px; font-size: 12px; font-weight: 600; }
+			QPushButton#clearNeutralButton:hover { background-color: #343842; }
+			QPushButton#clearOutlineButton { background: transparent; color: #F1F2F4; border: 1px solid #3A3E46; border-radius: 7px; padding: 8px 14px; font-size: 12px; }
+			QPushButton#clearOutlineButton:hover { background-color: #2B2E35; }
+			QPushButton#clearDangerButton { background-color: #C94A53; color: #FFFFFF; border: none; border-radius: 7px; padding: 8px 14px; font-size: 12px; font-weight: 600; }
+			QPushButton#clearDangerButton:hover { background-color: #D45B64; }
+			QPushButton#clearDangerButton:pressed { background-color: #B14049; }
+			QPushButton#clearDangerButton:disabled { background-color: #3A2A2E; color: #6E747E; }
+		)QSS"));
+	}
+
+	void AddSummaryRow(QVBoxLayout *layout, const QString &dot_object, const QString &label,
+			   const QString &value)
+	{
+		auto *row = new QHBoxLayout();
+		row->setSpacing(8);
+		auto *dot = new QLabel(this);
+		dot->setObjectName(dot_object);
+		dot->setFixedSize(8, 8);
+		auto *name = new QLabel(label, this);
+		name->setObjectName(QStringLiteral("clearSummaryLabel"));
+		name->setMinimumWidth(84);
+		auto *desc = new QLabel(value, this);
+		desc->setObjectName(QStringLiteral("clearSummaryValue"));
+		desc->setWordWrap(true);
+		row->addWidget(dot, 0, Qt::AlignVCenter);
+		row->addWidget(name, 0, Qt::AlignVCenter);
+		row->addWidget(desc, 1, Qt::AlignVCenter);
+		layout->addLayout(row);
+	}
+
+	QWidget *buildIntroPage()
+	{
+		auto *page = new QWidget(this);
+		auto *layout = new QVBoxLayout(page);
+		layout->setContentsMargins(2, 2, 2, 2);
+		layout->setSpacing(10);
+
+		auto *steps = new QHBoxLayout();
+		auto *count = new QLabel(QStringLiteral("1 / 2"), page);
+		count->setObjectName(QStringLiteral("clearStepCount"));
+		auto *dots = new QLabel(QString::fromUtf8("● ○"), page);
+		dots->setObjectName(QStringLiteral("clearStepDotsAccent"));
+		steps->addWidget(count);
+		steps->addStretch(1);
+		steps->addWidget(dots);
+		layout->addLayout(steps);
+
+		auto *title = new QLabel(
+			T("MuteAd.ClearData.Title1", "Wait — please pause and double-check!"), page);
+		title->setObjectName(QStringLiteral("clearTitle"));
+		title->setWordWrap(true);
+		layout->addWidget(title);
+
+		auto *card = new QFrame(page);
+		card->setObjectName(QStringLiteral("clearSummaryCard"));
+		auto *card_layout = new QVBoxLayout(card);
+		card_layout->setContentsMargins(12, 10, 12, 10);
+		card_layout->setSpacing(8);
+		AddSummaryRow(card_layout, QStringLiteral("clearDotRose"),
+			      T("MuteAd.ClearData.ClearedLabel", "Cleared"),
+			      T("MuteAd.ClearData.ClearedValue", "Logins, cookies & history"));
+		AddSummaryRow(card_layout, QStringLiteral("clearDotGreen"),
+			      T("MuteAd.ClearData.KeptLabel", "Kept safe"),
+			      T("MuteAd.ClearData.KeptValue", "Filters, rules & block stats"));
+		layout->addWidget(card);
+
+		auto *body = new QLabel(
+			T("MuteAd.ClearData.Body1",
+			  "You'll need to sign in again to sites like YouTube or Twitch. Just making sure this wasn't an accidental click!"),
+			page);
+		body->setObjectName(QStringLiteral("clearBody"));
+		body->setWordWrap(true);
+		layout->addWidget(body);
+		layout->addStretch(1);
+
+		auto *buttons = new QHBoxLayout();
+		buttons->setSpacing(8);
+		buttons->addStretch(1);
+		auto *cancel = new QPushButton(T("MuteAd.ClearData.Cancel", "Cancel"), page);
+		cancel->setObjectName(QStringLiteral("clearNeutralButton"));
+		cancel->setCursor(Qt::PointingHandCursor);
+		cancel->setDefault(true);
+		cancel->setAutoDefault(true);
+		auto *next = new QPushButton(T("MuteAd.ClearData.Continue", "Continue"), page);
+		next->setObjectName(QStringLiteral("clearOutlineButton"));
+		next->setCursor(Qt::PointingHandCursor);
+		buttons->addWidget(cancel);
+		buttons->addWidget(next);
+		layout->addLayout(buttons);
+		connect(cancel, &QPushButton::clicked, this, [this] { reject(); });
+		connect(next, &QPushButton::clicked, this, [this] {
+			if (confirm_check_) {
+				const QSignalBlocker blocker(confirm_check_);
+				confirm_check_->setChecked(false);
+			}
+			if (clear_yes_button_)
+				clear_yes_button_->setEnabled(false);
+			stack_->setCurrentIndex(1);
+			if (never_mind_button_)
+				never_mind_button_->setFocus();
+		});
+		cancel->setFocus();
+		return page;
+	}
+
+	QWidget *buildConfirmPage()
+	{
+		auto *page = new QWidget(this);
+		auto *page_layout = new QVBoxLayout(page);
+		page_layout->setContentsMargins(0, 0, 0, 0);
+		page_layout->setSpacing(0);
+		auto *card = new QFrame(page);
+		card->setObjectName(QStringLiteral("clearWarningCard"));
+		auto *layout = new QVBoxLayout(card);
+		layout->setContentsMargins(16, 14, 16, 14);
+		layout->setSpacing(10);
+
+		auto *steps = new QHBoxLayout();
+		auto *count = new QLabel(QStringLiteral("2 / 2"), card);
+		count->setObjectName(QStringLiteral("clearStepCount"));
+		auto *dots = new QLabel(QString::fromUtf8("● ●"), card);
+		dots->setObjectName(QStringLiteral("clearStepDotsWarning"));
+		steps->addWidget(count);
+		steps->addStretch(1);
+		steps->addWidget(dots);
+		layout->addLayout(steps);
+
+		auto *title = new QLabel(
+			T("MuteAd.ClearData.Title2", "Are you really, truly sure?"), card);
+		title->setObjectName(QStringLiteral("clearTitle"));
+		title->setWordWrap(true);
+		layout->addWidget(title);
+
+		QString body_text = T("MuteAd.ClearData.Body2",
+				      "Once cleared, your signed-in sessions can't be brought back.\\nMake sure you're not live or in a hurry to sign back in.");
+		body_text.replace(QStringLiteral("\\n"), QStringLiteral("\n"));
+		auto *body = new QLabel(body_text, card);
+		body->setObjectName(QStringLiteral("clearBody"));
+		body->setWordWrap(true);
+		layout->addWidget(body);
+
+		confirm_check_ = new QCheckBox(
+			T("MuteAd.ClearData.ConfirmCheckbox",
+			  "I understand I'll need to sign in again"),
+			card);
+		confirm_check_->setChecked(false);
+		layout->addWidget(confirm_check_);
+		layout->addStretch(1);
+
+		auto *buttons = new QHBoxLayout();
+		buttons->setSpacing(8);
+		buttons->addStretch(1);
+		never_mind_button_ = new QPushButton(T("MuteAd.ClearData.NeverMind", "Never mind"), card);
+		never_mind_button_->setObjectName(QStringLiteral("clearNeutralButton"));
+		never_mind_button_->setCursor(Qt::PointingHandCursor);
+		never_mind_button_->setDefault(true);
+		never_mind_button_->setAutoDefault(true);
+		clear_yes_button_ = new QPushButton(T("MuteAd.ClearData.YesClear", "Yes, clear it"), card);
+		clear_yes_button_->setObjectName(QStringLiteral("clearDangerButton"));
+		clear_yes_button_->setCursor(Qt::PointingHandCursor);
+		clear_yes_button_->setEnabled(false);
+		buttons->addWidget(never_mind_button_);
+		buttons->addWidget(clear_yes_button_);
+		layout->addLayout(buttons);
+		connect(never_mind_button_, &QPushButton::clicked, this, [this] { reject(); });
+		connect(confirm_check_, &QCheckBox::toggled, this, [this](bool checked) {
+			if (clear_yes_button_)
+				clear_yes_button_->setEnabled(checked);
+		});
+		connect(clear_yes_button_, &QPushButton::clicked, this, [this] { StartClear(); });
+		page_layout->addWidget(card);
+		return page;
+	}
+
+	QWidget *buildResultPage()
+	{
+		auto *page = new QWidget(this);
+		auto *page_layout = new QVBoxLayout(page);
+		page_layout->setContentsMargins(0, 0, 0, 0);
+		page_layout->setSpacing(0);
+		auto *card = new QFrame(page);
+		card->setObjectName(QStringLiteral("clearSummaryCard"));
+		auto *layout = new QVBoxLayout(card);
+		layout->setContentsMargins(16, 18, 16, 14);
+		layout->setSpacing(10);
+		result_icon_ = new QLabel(card);
+		result_icon_->setAlignment(Qt::AlignCenter);
+		result_icon_->setStyleSheet(
+			QStringLiteral("font-size: 28px; font-weight: 600; color: #9AA0A9;"));
+		result_message_ = new QLabel(card);
+		result_message_->setObjectName(QStringLiteral("clearResultMessage"));
+		result_message_->setAlignment(Qt::AlignCenter);
+		result_message_->setWordWrap(true);
+		result_ok_button_ = new QPushButton(T("MuteAd.ClearData.Ok", "OK"), card);
+		result_ok_button_->setObjectName(QStringLiteral("clearNeutralButton"));
+		result_ok_button_->setCursor(Qt::PointingHandCursor);
+		result_ok_button_->setDefault(true);
+		result_ok_button_->setAutoDefault(true);
+		result_ok_button_->setEnabled(false);
+		layout->addWidget(result_icon_);
+		layout->addWidget(result_message_);
+		auto *buttons = new QHBoxLayout();
+		buttons->addStretch(1);
+		buttons->addWidget(result_ok_button_);
+		layout->addLayout(buttons);
+		connect(result_ok_button_, &QPushButton::clicked, this, [this] { accept(); });
+		page_layout->addWidget(card);
+		return page;
+	}
+
+	void StartClear()
+	{
+		clear_state_ = std::make_shared<ClearState>();
+		auto state = clear_state_;
+		stack_->setCurrentIndex(2);
+		result_icon_->setText(QString::fromUtf8("…"));
+		result_icon_->setStyleSheet(QStringLiteral("font-size: 28px; font-weight: 600; color: #9AA0A9;"));
+		result_message_->setText(T("MuteAd.ClearData.Clearing", "Clearing..."));
+		result_ok_button_->setEnabled(false);
+		clear_timer_->start();
+		WebViewRuntime::Instance().ClearBrowsingData([state](bool success) {
+			std::lock_guard<std::mutex> lock(state->mutex);
+			state->done = true;
+			state->success = success;
+		});
+	}
+
+	void PollClear()
+	{
+		if (!clear_state_)
+			return;
+		bool done = false;
+		bool success = false;
+		{
+			std::lock_guard<std::mutex> lock(clear_state_->mutex);
+			done = clear_state_->done;
+			success = clear_state_->success;
+		}
+		if (!done)
+			return;
+		clear_timer_->stop();
+		if (success) {
+			result_icon_->setText(QString::fromUtf8("✓"));
+			result_icon_->setStyleSheet(
+				QStringLiteral("font-size: 28px; font-weight: 600; color: #5FB989;"));
+			result_message_->setText(T(
+				"MuteAd.ClearData.Success",
+				"All cleared! You can sign in again whenever you're ready."));
+		} else {
+			result_icon_->setText(QStringLiteral("!"));
+			result_icon_->setStyleSheet(
+				QStringLiteral("font-size: 28px; font-weight: 600; color: #E06C75;"));
+			result_message_->setText(T(
+				"MuteAd.ClearData.Failure",
+				"Some files are still in use, so it couldn't be cleared. Please restart OBS and try again."));
+		}
+		result_ok_button_->setEnabled(true);
+		result_ok_button_->setDefault(true);
+		result_ok_button_->setFocus();
+	}
+
+	QStackedWidget *stack_ = nullptr;
+	QCheckBox *confirm_check_ = nullptr;
+	QPushButton *never_mind_button_ = nullptr;
+	QPushButton *clear_yes_button_ = nullptr;
+	QLabel *result_icon_ = nullptr;
+	QLabel *result_message_ = nullptr;
+	QPushButton *result_ok_button_ = nullptr;
+	QTimer *clear_timer_ = nullptr;
+	std::shared_ptr<ClearState> clear_state_;
+};
 
 struct CatalogItem {
 	QString id;
@@ -802,18 +1143,15 @@ private:
 		};
 		make_toggle_row("MuteAd.Settings.CrackleEnabled", "Use Chzzk ad-removal script (crackle)",
 				crackle_);
-		auto *opts_row = new QHBoxLayout();
-		opts_row->setSpacing(16);
-		auto make_inline_toggle = [this, top, opts_row](const char *key, const char *fallback, ToggleSwitch *&sw) {
-			auto *label = new QLabel(T(key, fallback), top);
-			sw = new ToggleSwitch(top);
-			opts_row->addWidget(label);
-			opts_row->addWidget(sw);
-		};
-		make_inline_toggle("MuteAdSource.Filter.PopupBlock", "Block pop-up windows", popup_);
-		opts_row->addStretch(1);
-		make_inline_toggle("MuteAdSource.Filter.Cosmetic", "Hide empty ad spaces cleanly", cosmetic_);
-		top_layout->addLayout(opts_row);
+		auto *crackle_helper = new QLabel(
+			T("MuteAd.Settings.Helper.Crackle",
+			  "Only runs on Chzzk (chzzk.naver.com), NAVER's live streaming platform in Korea — safe to leave on or off, no effect on YouTube or Twitch."),
+			top);
+		crackle_helper->setObjectName(QStringLiteral("rowDesc"));
+		crackle_helper->setWordWrap(true);
+		top_layout->addWidget(crackle_helper);
+		make_toggle_row("MuteAdSource.Filter.PopupBlock", "Block pop-up windows", popup_);
+		make_toggle_row("MuteAdSource.Filter.Cosmetic", "Hide empty ad spaces cleanly", cosmetic_);
 		layout->addWidget(top);
 
 		auto *installed_title = new QLabel(T("MuteAd.Settings.InstalledTitle", "Installed filters & scripts"),
@@ -996,6 +1334,32 @@ private:
 				section.first);
 			hint->setObjectName(QStringLiteral("mutedLabel"));
 			section.second->addWidget(hint);
+		}
+
+		// Browser login & cookies reset.
+		{
+			auto section = make_section("MuteAd.Settings.BrowserDataTitle", "Browser data");
+			auto *hint = new QLabel(
+				T("MuteAd.Settings.BrowserDataHint",
+				  "Clears only logins, cookies and history — filters, rules and block stats stay intact."),
+				section.first);
+			hint->setObjectName(QStringLiteral("mutedLabel"));
+			hint->setWordWrap(true);
+			section.second->addWidget(hint);
+			auto *row = new QHBoxLayout();
+			row->setSpacing(8);
+			clear_browser_data_button_ = new QPushButton(
+				T("MuteAd.Settings.ClearBrowserData", "Clear browser login & cookies"),
+				section.first);
+			clear_browser_data_button_->setObjectName(QStringLiteral("secondaryButton"));
+			clear_browser_data_button_->setCursor(Qt::PointingHandCursor);
+			row->addWidget(clear_browser_data_button_);
+			row->addStretch(1);
+			section.second->addLayout(row);
+			connect(clear_browser_data_button_, &QPushButton::clicked, this, [this] {
+				ClearBrowserDataDialog dialog(this);
+				dialog.exec();
+			});
 		}
 
 		layout->addStretch(1);
@@ -1201,13 +1565,15 @@ private:
 
 	void AddRow(QVBoxLayout *layout, QWidget *parent, const QString &name, const QString &tag, bool enabled,
 		    bool removable, const QString &tooltip, std::function<void(bool)> on_toggle,
-		    std::function<void()> on_remove)
+		    std::function<void()> on_remove, const QString &subtitle = QString())
 	{
 		auto *row = new QFrame(parent);
 		row->setObjectName(QStringLiteral("row"));
 		row->setMinimumHeight(46);
-		auto *row_layout = new QHBoxLayout(row);
-		row_layout->setContentsMargins(11, 7, 9, 7);
+		auto *outer_layout = new QVBoxLayout(row);
+		outer_layout->setContentsMargins(11, 7, 9, 7);
+		outer_layout->setSpacing(4);
+		auto *row_layout = new QHBoxLayout();
 		row_layout->setSpacing(8);
 		auto *dot = new QLabel(row);
 		dot->setObjectName(enabled ? QStringLiteral("dotOn") : QStringLiteral("dotOff"));
@@ -1242,6 +1608,13 @@ private:
 			if (on_toggle)
 				on_toggle(checked);
 		});
+		outer_layout->addLayout(row_layout);
+		if (!subtitle.isEmpty()) {
+			auto *subtitle_label = new QLabel(subtitle, row);
+			subtitle_label->setObjectName(QStringLiteral("rowDesc"));
+			subtitle_label->setWordWrap(true);
+			outer_layout->addWidget(subtitle_label);
+		}
 		layout->addWidget(row);
 	}
 
@@ -1266,9 +1639,13 @@ private:
 		       working_settings_.variant_enabled, false, QString(),
 		       [this](bool checked) {
 			       working_settings_.variant_enabled = checked;
+			       if (variant_)
+				       variant_->setEnabled(checked);
 			       ApplyWorking();
 		       },
-		       nullptr);
+		       nullptr,
+		       T("MuteAd.Settings.Helper.FilterslistsKo",
+			 "Korean sites + major global sites like YouTube (safe to keep on)."));
 		AddRow(installed_layout_, installed_content_, QStringLiteral("EasyList"), filter_tag,
 		       working_settings_.easylist, false, QString(),
 		       [this](bool checked) {
@@ -1294,9 +1671,15 @@ private:
 		       working_settings_.crackle_enabled, false, QString(),
 		       [this](bool checked) {
 			       working_settings_.crackle_enabled = checked;
+			       if (crackle_) {
+				       const QSignalBlocker blocker(crackle_);
+				       crackle_->setChecked(checked);
+			       }
 			       ApplyWorking();
 		       },
-		       nullptr);
+		       nullptr,
+		       T("MuteAd.Settings.Helper.Crackle",
+			 "Only runs on Chzzk (chzzk.naver.com), NAVER's live streaming platform in Korea — safe to leave on or off, no effect on YouTube or Twitch."));
 
 		for (const auto &entry : working_settings_.store_filters) {
 			const std::string key = entry.key;
@@ -1814,6 +2197,8 @@ private:
 		FilterService::Instance().ApplySettings(working_settings_);
 		WebViewRuntime::Instance().RefreshAllFilters();
 		working_settings_ = FilterService::Instance().Settings();
+		if (variant_)
+			variant_->setEnabled(working_settings_.variant_enabled);
 		RefreshInstalledList();
 		RefreshExternalList();
 		RefreshFilterCounts();
@@ -1831,6 +2216,7 @@ private:
 		if (index < 0)
 			index = 0;
 		variant_->setCurrentIndex(index);
+		variant_->setEnabled(working_settings_.variant_enabled);
 		crackle_->setChecked(working_settings_.crackle_enabled);
 		popup_->setChecked(working_settings_.popup_block);
 		cosmetic_->setChecked(working_settings_.cosmetic);
@@ -2033,6 +2419,7 @@ private:
 	QVBoxLayout *external_rows_layout_ = nullptr;
 	QPlainTextEdit *custom_rules_ = nullptr;
 	QPlainTextEdit *whitelist_ = nullptr;
+	QPushButton *clear_browser_data_button_ = nullptr;
 	QLabel *stats_total_number_ = nullptr;
 	QLabel *stats_today_number_ = nullptr;
 	QLabel *stats_active_number_ = nullptr;
