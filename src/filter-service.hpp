@@ -69,6 +69,11 @@ public:
 	// Settings / cache folder path (empty when unavailable). Also used by the settings dialog.
 	std::string ConfigDir() const;
 
+	// Small HTTPS GET helper reusing the WinHTTP download path (used by the settings dialog's
+	// background update check with a short timeout and GitHub User-Agent).
+	bool HttpGetSmall(const std::string &url, const std::string &user_agent, int timeout_ms, size_t max_bytes,
+			  std::string &out) const;
+
 	// Lightweight blocked-request statistics (memory aggregated, one small JSON on exit).
 	void RecordBlockedRequest(const std::string &url);
 	std::string BlockStatsJson() const;

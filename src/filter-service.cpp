@@ -74,7 +74,9 @@ int64_t CacheAgeSeconds(const std::wstring &path)
 }
 
 // Downloads `url` over HTTP(S) with strict timeouts and a hard size cap.
-bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error, bool &retryable)
+bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error, bool &retryable,
+		  const std::string &user_agent = std::string(), int timeout_ms = 0,
+		  size_t max_bytes = kMaxListBytes)
 {
 	out.clear();
 	retryable = false;
@@ -98,19 +100,23 @@ bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error
 		return false;
 	}
 
-	WinHttpHandle session(WinHttpOpen(L"MuteAd/0.1 (OBS Studio browser source)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+	const std::wstring wide_agent =
+		user_agent.empty() ? std::wstring(L"MuteAd/0.1 (OBS Studio browser source)") : Utf8ToWide(user_agent);
+	WinHttpHandle session(WinHttpOpen(wide_agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
 					  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
 	if (!session.handle) {
-		session.handle = WinHttpOpen(L"MuteAd/0.1 (OBS Studio browser source)",
-					     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-					     WINHTTP_NO_PROXY_BYPASS, 0);
+		session.handle = WinHttpOpen(wide_agent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+					     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 	}
 	if (!session) {
 		error = L"네트워크 세션을 만들 수 없습니다";
 		retryable = true;
 		return false;
 	}
-	WinHttpSetTimeouts(session.handle, 8000, 8000, 12000, 12000);
+	if (timeout_ms > 0)
+		WinHttpSetTimeouts(session.handle, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+	else
+		WinHttpSetTimeouts(session.handle, 8000, 8000, 12000, 12000);
 
 	WinHttpHandle connect(WinHttpConnect(session.handle, host, uc.nPort, 0));
 	if (!connect) {
@@ -167,8 +173,8 @@ bool HttpDownload(const std::wstring &url, std::string &out, std::wstring &error
 		DWORD read = 0;
 		if (!WinHttpReadData(request.handle, buffer, want, &read) || read == 0)
 			break;
-		if (out.size() + read > kMaxListBytes) {
-			error = L"필터 목록이 최대 크기(16 MiB)를 초과했습니다";
+		if (out.size() + read > max_bytes) {
+			error = L"응답이 최대 크기를 초과했습니다";
 			out.clear();
 			return false;
 		}
@@ -289,6 +295,16 @@ std::string FilterService::ConfigDir() const
 	if (slash == std::string::npos || slash == 0)
 		return {};
 	return full.substr(0, slash);
+}
+
+bool FilterService::HttpGetSmall(const std::string &url, const std::string &user_agent, int timeout_ms,
+				 size_t max_bytes, std::string &out) const
+{
+	if (!IsValidHttpUrl(url) || max_bytes == 0)
+		return false;
+	std::wstring error;
+	bool retryable = false;
+	return HttpDownload(Utf8ToWide(url), out, error, retryable, user_agent, timeout_ms, max_bytes);
 }
 
 void FilterService::LogConfigDirFailureOnce(const std::string &dir) const

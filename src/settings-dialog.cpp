@@ -49,13 +49,16 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #ifndef MUTEAD_VERSION
-#define MUTEAD_VERSION "1.1.0"
+#define MUTEAD_VERSION "1.2.0"
 #endif
 
 namespace mutead {
@@ -288,6 +291,64 @@ protected:
 	}
 };
 
+struct UpdateCheckState {
+	std::mutex mutex;
+	bool running = false;
+	bool done = false;
+	bool has_update = false;
+	std::string version;
+	std::string url;
+};
+
+std::shared_ptr<UpdateCheckState> UpdateState()
+{
+	static auto state = std::make_shared<UpdateCheckState>();
+	return state;
+}
+
+bool ParseSemver(const std::string &text, int &major, int &minor, int &patch)
+{
+	std::string value = TrimCopy(text);
+	if (!value.empty() && (value[0] == 'v' || value[0] == 'V'))
+		value.erase(0, 1);
+	int numbers[3] = {0, 0, 0};
+	size_t pos = 0;
+	for (int part = 0; part < 3; ++part) {
+		if (pos >= value.size() || value[pos] < '0' || value[pos] > '9')
+			return false;
+		int number = 0;
+		while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') {
+			number = number * 10 + (value[pos] - '0');
+			if (number > 1000000)
+				return false;
+			++pos;
+		}
+		numbers[part] = number;
+		if (part < 2) {
+			if (pos >= value.size() || value[pos] != '.')
+				return false;
+			++pos;
+		}
+	}
+	major = numbers[0];
+	minor = numbers[1];
+	patch = numbers[2];
+	return true;
+}
+
+bool IsNewerVersion(const std::string &candidate, const std::string &current)
+{
+	int cmajor = 0, cminor = 0, cpatch = 0;
+	int nmajor = 0, nminor = 0, npatch = 0;
+	if (!ParseSemver(candidate, cmajor, cminor, cpatch) || !ParseSemver(current, nmajor, nminor, npatch))
+		return false;
+	if (cmajor != nmajor)
+		return cmajor > nmajor;
+	if (cminor != nminor)
+		return cminor > nminor;
+	return cpatch > npatch;
+}
+
 struct CatalogItem {
 	QString id;
 	QString name;
@@ -316,6 +377,7 @@ public:
 		root->setContentsMargins(0, 0, 0, 0);
 		root->setSpacing(0);
 		root->addWidget(buildHeader());
+		root->addWidget(buildUpdateBanner());
 
 		auto *nav_host = new QWidget(this);
 		auto *nav_host_layout = new QHBoxLayout(nav_host);
@@ -421,6 +483,12 @@ public:
 			}
 		});
 		timer->start(1500);
+
+		update_timer_ = new QTimer(this);
+		connect(update_timer_, &QTimer::timeout, this, [this] { PollUpdateCheck(); });
+		update_timer_->start(200);
+		StartUpdateCheck();
+		PollUpdateCheck();
 	}
 
 private:
@@ -430,6 +498,14 @@ private:
 			QDialog { background-color: #1C1D21; }
 			QLabel { color: #F1F2F4; font-size: 13px; }
 			QLabel#headerTitle { font-size: 15px; font-weight: 600; color: #F1F2F4; }
+			QFrame#updateBanner { background-color: #23283B; border: 1px solid #4F63B8; border-radius: 8px; }
+			QLabel#updateBannerTitle { font-size: 13px; font-weight: 600; color: #E8ECF8; }
+			QLabel#updateBannerSubtitle { font-size: 11px; color: #A9B1C6; }
+			QPushButton#updateBannerButton { background-color: #6378D6; color: #FFFFFF; border: none; border-radius: 7px; padding: 7px 14px; font-size: 12px; font-weight: 600; }
+			QPushButton#updateBannerButton:hover { background-color: #7488E3; }
+			QPushButton#updateBannerButton:pressed { background-color: #5266C0; }
+			QPushButton#updateBannerDismiss { background: transparent; color: #A9B1C6; border: none; border-radius: 6px; padding: 2px 6px; font-size: 16px; }
+			QPushButton#updateBannerDismiss:hover { color: #E8ECF8; background-color: rgba(255,255,255,0.06); }
 			QLabel#metaLabel { font-size: 11px; color: #6E747E; }
 			QLabel#mutedLabel { font-size: 11px; color: #9AA0A9; }
 			QLabel#sectionLabel { font-size: 12px; font-weight: 600; color: #F1F2F4; }
@@ -503,6 +579,124 @@ private:
 		layout->addStretch(1);
 		layout->addWidget(version);
 		return header;
+	}
+
+	QWidget *buildUpdateBanner()
+	{
+		auto *host = new QWidget(this);
+		host->setVisible(false);
+		auto *host_layout = new QHBoxLayout(host);
+		host_layout->setContentsMargins(20, 0, 20, 8);
+		host_layout->setSpacing(0);
+		auto *card = new QFrame(host);
+		card->setObjectName(QStringLiteral("updateBanner"));
+		auto *layout = new QHBoxLayout(card);
+		layout->setContentsMargins(14, 10, 14, 10);
+		layout->setSpacing(10);
+		auto *text_col = new QVBoxLayout();
+		text_col->setSpacing(2);
+		update_title_ = new QLabel(card);
+		update_title_->setObjectName(QStringLiteral("updateBannerTitle"));
+		update_subtitle_ = new QLabel(card);
+		update_subtitle_->setObjectName(QStringLiteral("updateBannerSubtitle"));
+		update_subtitle_->setWordWrap(true);
+		text_col->addWidget(update_title_);
+		text_col->addWidget(update_subtitle_);
+		layout->addLayout(text_col, 1);
+		update_banner_button_ =
+			new QPushButton(T("MuteAd.Update.Get", "Get the update"), card);
+		update_banner_button_->setObjectName(QStringLiteral("updateBannerButton"));
+		update_banner_button_->setCursor(Qt::PointingHandCursor);
+		update_dismiss_button_ = new QPushButton(QString::fromUtf8("\xC3\x97"), card);
+		update_dismiss_button_->setObjectName(QStringLiteral("updateBannerDismiss"));
+		update_dismiss_button_->setCursor(Qt::PointingHandCursor);
+		update_dismiss_button_->setToolTip(
+			T("MuteAd.Update.Dismiss", "Dismiss update notification"));
+		layout->addWidget(update_banner_button_, 0, Qt::AlignVCenter);
+		layout->addWidget(update_dismiss_button_, 0, Qt::AlignTop);
+		host_layout->addWidget(card);
+		connect(update_banner_button_, &QPushButton::clicked, this, [this] {
+			if (!update_url_.isEmpty())
+				QDesktopServices::openUrl(QUrl(update_url_));
+		});
+		connect(update_dismiss_button_, &QPushButton::clicked, this, [this] {
+			banner_dismissed_ = true;
+			if (update_banner_host_)
+				update_banner_host_->setVisible(false);
+		});
+		update_banner_host_ = host;
+		return host;
+	}
+
+	void StartUpdateCheck()
+	{
+		auto state = UpdateState();
+		{
+			std::lock_guard<std::mutex> lock(state->mutex);
+			if (state->running || state->done)
+				return;
+			state->running = true;
+		}
+		const std::string user_agent = std::string("MuteAd/") + MUTEAD_VERSION;
+		std::thread([state, user_agent] {
+			std::string body;
+			const bool ok = FilterService::Instance().HttpGetSmall(
+				"https://api.github.com/repos/Bitgaram-vtuber/obs-mutead-browser/releases/latest",
+				user_agent, 3000, 512 * 1024, body);
+			bool has_update = false;
+			std::string version;
+			std::string html_url;
+			if (ok && !body.empty()) {
+				std::string tag_name;
+				if (ExtractJsonStringField(body, "tag_name", tag_name) &&
+				    ExtractJsonStringField(body, "html_url", html_url)) {
+					tag_name = TrimCopy(tag_name);
+					if (!tag_name.empty() && (tag_name[0] == 'v' || tag_name[0] == 'V'))
+						tag_name.erase(0, 1);
+					html_url = TrimCopy(html_url);
+					if (IsNewerVersion(tag_name, MUTEAD_VERSION) &&
+					    IsHttpOrHttpsUrl(html_url)) {
+						has_update = true;
+						version = tag_name;
+					}
+				}
+			}
+			std::lock_guard<std::mutex> lock(state->mutex);
+			state->running = false;
+			state->done = true;
+			state->has_update = has_update;
+			state->version = version;
+			state->url = html_url;
+		}).detach();
+	}
+
+	void PollUpdateCheck()
+	{
+		auto state = UpdateState();
+		bool done = false;
+		bool has_update = false;
+		std::string version;
+		std::string url;
+		{
+			std::lock_guard<std::mutex> lock(state->mutex);
+			done = state->done;
+			has_update = state->has_update;
+			version = state->version;
+			url = state->url;
+		}
+		if (!done)
+			return;
+		if (update_timer_)
+			update_timer_->stop();
+		if (banner_dismissed_ || !has_update || version.empty() || !IsHttpOrHttpsUrl(url))
+			return;
+		update_title_->setText(
+			T("MuteAd.Update.Title", "MuteAd %1 is out!").arg(ToQString(version)));
+		update_subtitle_->setText(T(
+			"MuteAd.Update.Subtitle",
+			"Close OBS and run the new installer (.exe) to keep all your settings and filters!"));
+		update_url_ = ToQString(url);
+		update_banner_host_->setVisible(true);
 	}
 
 	QScrollArea *makeScroll(QWidget *parent, QWidget *&content, QVBoxLayout *&layout)
@@ -1763,6 +1957,14 @@ private:
 
 	QButtonGroup *segment_group_ = nullptr;
 	QStackedWidget *stack_ = nullptr;
+	QWidget *update_banner_host_ = nullptr;
+	QLabel *update_title_ = nullptr;
+	QLabel *update_subtitle_ = nullptr;
+	QPushButton *update_banner_button_ = nullptr;
+	QPushButton *update_dismiss_button_ = nullptr;
+	QTimer *update_timer_ = nullptr;
+	QString update_url_;
+	bool banner_dismissed_ = false;
 	QComboBox *variant_ = nullptr;
 	ToggleSwitch *crackle_ = nullptr;
 	ToggleSwitch *popup_ = nullptr;
