@@ -267,7 +267,7 @@ Per OBS's [Legacy Plugin Developer Info](https://obsproject.com/kb/legacy-plugin
    └── README.md
    ```
 4. Restart OBS and add **`+` → `MuteAd Browser (Ad-Block)`**. Manage filters, exceptions, stats, and the Chzzk toggle from **`Tools → MuteAd Settings...`**.
-5. **To uninstall later (optional):** Download **`Uninstall-MuteAd.bat`** from the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest) for a guided EN/KO plugin-only or full clean removal.
+5. **To uninstall later (optional):** No digging through folders — download **`Uninstall-MuteAd.bat`** from the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest) for a guided EN/KO plugin-only or full clean removal.
 
 ---
 
