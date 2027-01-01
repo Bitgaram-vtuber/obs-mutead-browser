@@ -276,7 +276,7 @@ https://easylist-downloads.adblockplus.org/easylistchina.txt
    └── README.md
    ```
    *(주의: `plugins\mutead\mutead\mutead.dll`처럼 폴더가 두 번 겹치면 OBS가 못 찾아요!)*
-4. **나중에 지울 때 (선택):** [Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)에서 **`Uninstall-MuteAd.bat`** 을 내려받아 실행하면, 한/영 자동 감지로 **플러그인만 삭제 / 설정·캐시까지 완전 삭제**를 쉽게 고를 수 있어요.
+4. **나중에 지울 때 (선택):** 폴더 찾을 번거로움 없이, [Releases 페이지](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest)에서 **`Uninstall-MuteAd.bat`** 을 내려받아 실행하면 한/영 자동 감지로 **플러그인만 삭제 / 설정·캐시까지 완전 삭제**를 쉽게 고를 수 있어요.
 
 ### 2️⃣ OBS에서 불러오기
 1. **OBS Studio**를 다시 켭니다.
