@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BlueOak-1.0.0
+// SPDX-License-Identifier: BlueOak-1.0.0 OR GPL-2.0-or-later
 // Windows.Graphics.Capture (WGC) window capture -> shared D3D11 textures (3-slot ring).
 //
 // The producer (WGC FrameArrived worker thread) copies each new frame into a shared

@@ -1,4 +1,4 @@
-﻿; SPDX-License-Identifier: BlueOak-1.0.0
+﻿; SPDX-License-Identifier: BlueOak-1.0.0 OR GPL-2.0-or-later
 ; ---------------------------------------------------------------------------
 ;  MuteAd — Inno Setup installer script (Windows x64)
 ;  Repository: https://github.com/Bitgaram-vtuber/obs-mutead-browser
@@ -27,7 +27,8 @@
 #endif
 
 ; Folder holding the staged plugin files (mutead.dll, bin\64bit\mutead.dll,
-; data\locale\*.ini, LICENSE, THIRD_PARTY_NOTICES.md, README.md).
+; data\locale\*.ini, LICENSE, LICENSE-GPL-2.0-or-later, LICENSING.md,
+; THIRD_PARTY_NOTICES.md, README.md).
 ; The default is relative to this script: <repo>\package\obs-studio\plugins\mutead
 #ifndef SourceDir
   #define SourceDir "..\package\obs-studio\plugins\mutead"
@@ -120,7 +121,7 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 ; ---- English (also the fallback for every non-Korean Windows UI language) ----
 english.WelcomeLabel1=Welcome to MuteAd Setup
 english.WelcomeLabel2=MuteAd is a free, open-source ad-blocking browser source for OBS Studio.%n%n· Installs to: C:\ProgramData\obs-studio\plugins\mutead\  (the official path for OBS 33.x · 34.0+)%n· Windows x64 · takes only a few seconds%n%nIf OBS Studio is open, please close it first — then click Next to continue.
-english.LicenseLabel3=MuteAd is free, open-source software released under the Blue Oak Model License 1.0.0 (BlueOak-1.0.0). Please keep the credit and license intact, and if you'd like, use it to make the world a little better. Choose "I accept the agreement" below to continue.
+english.LicenseLabel3=MuteAd is free, open-source software dual-licensed under BlueOak-1.0.0 OR GPL-2.0-or-later. BlueOak-1.0.0 is kept as the friendly, easy-to-read default, while GPL-2.0-or-later is also offered for OBS Studio (libobs) plugin binary compatibility (LICENSE-GPL-2.0-or-later and LICENSING.md are installed alongside). Please keep the credit and license intact, and choose "I accept the agreement" below to continue.
 english.FinishedHeadingLabel=MuteAd is installed!
 english.FinishedLabel=All done — MuteAd v{#MyAppVersion} is ready.%n%nRestart OBS Studio, click [+] in the Sources list, and add "MuteAd Browser (Ad-Block)".
 english.ConfirmUninstall=Remove %1 from this PC?%n%nOnly the OBS plugin files in C:\ProgramData\obs-studio\plugins\mutead are removed.%nIn the next step you can choose whether to also delete your settings and cache.
@@ -128,7 +129,7 @@ english.ConfirmUninstall=Remove %1 from this PC?%n%nOnly the OBS plugin files in
 ; ---- Korean (chosen automatically on Korean Windows) ----
 korean.WelcomeLabel1=MuteAd 설치에 오신 것을 환영합니다
 korean.WelcomeLabel2=광고를 조용히 재우는 OBS 브라우저 소스, MuteAd를 설치합니다.%n%n· 설치 위치: C:\ProgramData\obs-studio\plugins\mutead\  (OBS 33.x · 34.0+ 공식 경로)%n· Windows x64 · 몇 초면 끝나요%n%nOBS Studio가 켜져 있다면 먼저 종료해 주시고, 준비되면 [다음]을 눌러 주세요.
-korean.LicenseLabel3=MuteAd는 무료 오픈소스(BlueOak-1.0.0)입니다. 누구나 자유롭게 쓰고·고치고·나눌 수 있어요(보증 없음 · 출처·라이선스 유지, 실수로 빠뜨려도 30일 유예). 출처를 챙기고 세상을 조금 더 이롭게 쓰는 데 함께해 주시면 감사하겠습니다. 아래 공식 영문 원문을 확인하고 [동의합니다]를 눌러 주세요.
+korean.LicenseLabel3=MuteAd는 무료 오픈소스(BlueOak-1.0.0 OR GPL-2.0-or-later)입니다. 누구나 자유롭게 쓰고·고치고·나눌 수 있어요. 기본 라이선스는 읽기 쉽고 따뜻한 BlueOak-1.0.0(보증 없음 · 출처·라이선스 유지 · 30일 유예)이며, OBS Studio(libobs) 플러그인 바이너리 배포를 위해 GPL-2.0-or-later도 함께 열어 두었습니다(LICENSE-GPL-2.0-or-later·LICENSING.md가 함께 설치됩니다). 출처를 챙기고 세상을 조금 더 이롭게 쓰는 데 함께해 주시면 감사하겠습니다. 아래 공식 영문 원문을 확인하고 [동의합니다]를 눌러 주세요.
 korean.FinishedHeadingLabel=MuteAd 설치 완료!
 korean.FinishedLabel=설치가 끝났어요 — MuteAd v{#MyAppVersion} 준비 완료.%n%nOBS Studio를 다시 시작하고, 소스 목록의 [+]에서 [MuteAd 브라우저 (광고 차단)]을 추가해 주세요.
 korean.ConfirmUninstall=%1을(를) 제거할까요?%n%nOBS 플러그인 파일(C:\ProgramData\obs-studio\plugins\mutead)만 지웁니다.%n다음 단계에서 설정·캐시 삭제 여부를 선택할 수 있어요.
@@ -144,7 +145,7 @@ english.ReadyContents=Files to install
 english.ReadyItemMain=MuteAd Browser (Ad-Block) plugin v%1 (Windows x64)
 english.ReadyItemCompat=Compatible with OBS Studio 33.x and 34.0+
 english.ReadyItemLocale=Korean & English UI locale files (ko-KR, en-US)
-english.ReadyItemDocs=LICENSE (BlueOak-1.0.0), THIRD_PARTY_NOTICES.md, README.md
+english.ReadyItemDocs=LICENSE (BlueOak-1.0.0), LICENSE-GPL-2.0-or-later, LICENSING.md, THIRD_PARTY_NOTICES.md, README.md
 english.ReadyNotes=Good to know
 english.ReadyNoteOBS=Please close OBS Studio before installing.
 english.ReadyNoteAfter=After installing, restart OBS and add [+] → "MuteAd Browser (Ad-Block)".
@@ -161,7 +162,7 @@ korean.ReadyContents=설치할 파일
 korean.ReadyItemMain=MuteAd 브라우저 (광고 차단) 플러그인 v%1 (Windows x64)
 korean.ReadyItemCompat=OBS Studio 33.x · 34.0+ 호환
 korean.ReadyItemLocale=한국어·영어 UI 언어 파일 (ko-KR, en-US)
-korean.ReadyItemDocs=LICENSE (BlueOak-1.0.0), THIRD_PARTY_NOTICES.md, README.md
+korean.ReadyItemDocs=LICENSE (BlueOak-1.0.0), LICENSE-GPL-2.0-or-later, LICENSING.md, THIRD_PARTY_NOTICES.md, README.md
 korean.ReadyNotes=참고
 korean.ReadyNoteOBS=설치 전에 OBS Studio를 꼭 종료해 주세요.
 korean.ReadyNoteAfter=설치 후 OBS를 다시 시작하면 [+] → [MuteAd 브라우저 (광고 차단)]이 나타나요.
@@ -174,12 +175,14 @@ korean.UninstallRemoveSettings=MuteAd 필터 설정과 로컬 데이터도 함�
 ;   mutead.dll              <- module loaded by the OBS 33 loader
 ;   bin\64bit\mutead.dll    <- same file, classic folder layout
 ;   data\locale\*.ini       <- OBS locale strings (ko-KR, en-US)
-;   LICENSE, THIRD_PARTY_NOTICES.md, README.md
+;   LICENSE, LICENSE-GPL-2.0-or-later, LICENSING.md, THIRD_PARTY_NOTICES.md, README.md
 Source: "{#SourceDir}\mutead.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\bin\64bit\mutead.dll"; DestDir: "{app}\bin\64bit"; Flags: ignoreversion
 Source: "{#SourceDir}\data\locale\en-US.ini"; DestDir: "{app}\data\locale"; Flags: ignoreversion
 Source: "{#SourceDir}\data\locale\ko-KR.ini"; DestDir: "{app}\data\locale"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\LICENSE-GPL-2.0-or-later"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\LICENSING.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 

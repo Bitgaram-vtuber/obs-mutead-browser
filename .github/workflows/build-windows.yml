@@ -230,6 +230,8 @@ jobs:
           Copy-Item "staging\data\locale\en-US.ini" "$pluginDir\data\locale\en-US.ini" -Force
           Copy-Item "staging\data\locale\ko-KR.ini" "$pluginDir\data\locale\ko-KR.ini" -Force
           Copy-Item "LICENSE" "$pluginDir\LICENSE" -Force
+          Copy-Item "LICENSE-GPL-2.0-or-later" "$pluginDir\LICENSE-GPL-2.0-or-later" -Force
+          Copy-Item "LICENSING.md" "$pluginDir\LICENSING.md" -Force
           Copy-Item "THIRD_PARTY_NOTICES.md" "$pluginDir\THIRD_PARTY_NOTICES.md" -Force
           Copy-Item "README.md" "$pluginDir\README.md" -Force
 

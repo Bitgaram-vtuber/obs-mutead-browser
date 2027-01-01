@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BlueOak-1.0.0
+// SPDX-License-Identifier: BlueOak-1.0.0 OR GPL-2.0-or-later
 
 #include "settings-dialog.hpp"
 

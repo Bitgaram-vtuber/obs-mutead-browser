@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BlueOak-1.0.0
+# SPDX-License-Identifier: BlueOak-1.0.0 OR GPL-2.0-or-later
 cmake_minimum_required(VERSION 3.28)
 
 project(mutead VERSION 1.1.0 LANGUAGES CXX)
