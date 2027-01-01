@@ -20,6 +20,7 @@
 #include <QEnterEvent>
 #include <QEvent>
 #include <QFont>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -1726,14 +1727,19 @@ private:
 			auto *row_layout = new QHBoxLayout(row);
 			row_layout->setContentsMargins(0, 0, 0, 0);
 			row_layout->setSpacing(10);
+			row->setMinimumHeight(24);
 			auto *rank = new QLabel(QString::number(static_cast<int>(i) + 1), row);
 			rank->setObjectName(QStringLiteral("mutedLabel"));
 			rank->setFixedWidth(18);
-			auto *site = new QLabel(ToQString(top[i].first), row);
-			site->setMinimumWidth(170);
-			site->setMaximumWidth(220);
-			site->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-			site->setToolTip(ToQString(top[i].first));
+			rank->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+			const QString full_domain = ToQString(top[i].first);
+			auto *site = new QLabel(row);
+			site->setFixedWidth(200);
+			site->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+			site->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+			site->setText(QFontMetrics(site->font())
+					      .elidedText(full_domain, Qt::ElideMiddle, 196));
+			site->setToolTip(full_domain);
 			auto *bar = new QProgressBar(row);
 			bar->setObjectName(QStringLiteral("bar"));
 			bar->setTextVisible(false);
@@ -1745,11 +1751,11 @@ private:
 				QString::number(static_cast<qulonglong>(top[i].second)), row);
 			count->setObjectName(QStringLiteral("mutedLabel"));
 			count->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-			count->setMinimumWidth(52);
-			row_layout->addWidget(rank);
-			row_layout->addWidget(site);
+			count->setFixedWidth(52);
+			row_layout->addWidget(rank, 0);
+			row_layout->addWidget(site, 0);
 			row_layout->addWidget(bar, 1);
-			row_layout->addWidget(count);
+			row_layout->addWidget(count, 0);
 			stats_rows_layout_->addWidget(row);
 		}
 		stats_rows_layout_->addStretch(1);
