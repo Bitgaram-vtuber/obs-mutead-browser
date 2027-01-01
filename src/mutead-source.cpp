@@ -24,7 +24,7 @@ namespace mutead {
 namespace {
 
 constexpr const char *kSourceId = "mutead_browser_source";
-constexpr const char *kDefaultUrl = "https://chzzk.naver.com/";
+constexpr const char *kDefaultUrl = "https://obsproject.com/browser-source";
 constexpr uint32_t kMinWidth = 64;
 constexpr uint32_t kMaxWidth = 7680;
 constexpr uint32_t kMinHeight = 64;

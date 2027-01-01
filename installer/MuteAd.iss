@@ -10,7 +10,7 @@
 ;  "Stage MuteAd-windows-x64 package folder" has produced
 ;  package\obs-studio\plugins\mutead\ :
 ;
-;    ISCC.exe /DMyAppVersion=1.1.0 ^
+;    ISCC.exe /DMyAppVersion=1.1.1 ^
 ;             /DSourceDir=<repo>\package\obs-studio\plugins\mutead ^
 ;             /DOutputDir=<repo>\dist ^
 ;             installer\MuteAd.iss
@@ -23,7 +23,7 @@
 ; App version. The CI workflow passes /DMyAppVersion=<version>; the default
 ; here matches the latest published release.
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.1.1"
 #endif
 
 ; Folder holding the staged plugin files (mutead.dll, bin\64bit\mutead.dll,
