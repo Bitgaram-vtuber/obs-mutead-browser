@@ -416,3 +416,46 @@ MuteAd never bundles or redistributes these lists — it fetches them directly f
 - **Trademarks:** OBS Studio, Microsoft Edge, and WebView2 are trademarks of their respective owners. MuteAd is not affiliated with or endorsed by the OBS Project or Microsoft.
 
 See also: [ARCHITECTURE.md](ARCHITECTURE.md) · [TEST_PLAN.md](TEST_PLAN.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSING.md](LICENSING.md) · [LICENSE](LICENSE) · [LICENSE-GPL-2.0-or-later](LICENSE-GPL-2.0-or-later) · [한국어 README](README.md)
+---
+
+## 🌐 Translations & Community Locales Welcome!
+
+MuteAd officially ships with **English (`en-US`) and Korean (`ko-KR`)** UI. **Unofficial and community translations are warmly welcome!** 😊
+
+### 1️⃣ Creating a Translation File
+1. Copy [`data/locale/en-US.ini`](data/locale/en-US.ini) and save it using your OBS locale code *(e.g. `ja-JP.ini`, `zh-CN.ini`, `es-ES.ini`)*.
+2. **Translate only the text on the right side of `=`** *(keep key names on the left and placeholders like `%1` unchanged!)*.
+3. Save the file using **`UTF-8` encoding** so characters display cleanly.
+
+<details>
+<summary>💡 Quick 1-Minute AI Draft Translation (click to expand)</summary>
+
+Copy [`data/locale/en-US.ini`](data/locale/en-US.ini) into ChatGPT, Claude, Gemini, etc. and use this prompt:
+
+```text
+Do NOT change any key names on the left side of `=` or placeholders like %1 and \n.
+Translate only the values on the right side of `=` into natural, friendly [Your Language].
+```
+
+Save the result as **`UTF-8`**, then give it a quick human pass to polish any awkward phrasing!
+</details>
+
+### 2️⃣ Installing & Applying a Translation *(10 Seconds, Zero Coding!)*
+*(Whether you made it yourself or grabbed a `.ini` from someone else, just follow these exact steps!)*
+
+1. Press the **`Win` + `R`** keys together on your keyboard.
+2. Copy and paste this exact path into the box and press **Enter**:
+   ```text
+   C:\ProgramData\obs-studio\plugins\mutead\data\locale
+   ```
+   *(Using portable OBS? Open `obs-studio\plugins\mutead\data\locale` instead!)*
+3. **Drag and drop** the `.ini` file into the folder that opens.
+   *(Leave the existing `en-US.ini` and `ko-KR.ini` files right where they are!)*
+4. In **OBS Studio → Settings → General → Language**, pick that language, then **fully close and reopen OBS**. Done! 🎉
+
+### 3️⃣ Safety Check for Unofficial Files 🔒
+- A translation must **always be a plain text `.ini` file only** — never run `.exe`, `.dll`, or `.bat` files bundled with an unofficial translation.
+- Open the `.ini` in Notepad first to quickly verify its contents, and prefer files shared publicly via GitHub **Pull Requests** or **Issues**.
+
+### 4️⃣ Sharing Your Translation (Optional)
+- Open a **Pull Request** or **Issue** on GitHub with your `.ini` file! We'll review it and happily credit you in the official release.
