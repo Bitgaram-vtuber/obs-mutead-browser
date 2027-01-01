@@ -1311,8 +1311,12 @@ void WebViewRuntime::Impl::CreateSessionUI(uint64_t id, uint32_t width, uint32_t
 	const uint64_t session_id = id;
 	sessions[id] = std::move(session);
 
-	if (on_window_ready)
-		on_window_ready(session_id, host, capture);
+	// Call the callback stored on the session (the local parameter was moved into the
+	// session above, so calling the moved-from local function would silently skip it and
+	// leave slot->capture empty forever).
+	Session *created = FindSession(id);
+	if (created && created->on_window_ready)
+		created->on_window_ready(session_id, host, capture);
 
 	EnsureEnvironment(id);
 }

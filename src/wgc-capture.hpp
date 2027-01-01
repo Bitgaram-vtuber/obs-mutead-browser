@@ -34,6 +34,20 @@ public:
 	bool StartFromVisual(void *visual_abi, uint32_t width, uint32_t height);
 	// True when the active capture item was created from a composition visual.
 	bool IsVisualMode() const;
+	// Pipeline diagnostics for logs (lock-free, safe from any thread).
+	struct Diagnostics {
+		bool valid = false;
+		bool running = false;
+		bool visual_mode = false;
+		uint64_t sequence = 0;
+		uint64_t observed_sequence = 0;
+		uint64_t published = 0;
+		uint64_t generation = 0;
+	};
+	Diagnostics DebugState() const;
+	// Logs a one-time warning when all frames received in the first 3 seconds are still
+	// fully transparent (A=0). Call periodically on the consumer thread.
+	void CheckTransparencyWarning();
 	// Teardown phase 1: stops frame delivery and releases the D3D11 device/context/slot
 	// references owned by this object. The WGC session/frame pool stay open (they pin their
 	// own device reference) until Stop().

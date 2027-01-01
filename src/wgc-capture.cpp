@@ -148,6 +148,13 @@ struct WgcCapture::Core {
 	bool first_publish_logged = false;
 	bool frame_size_warned = false;
 	bool pixel_probe_done = false;
+	uint64_t frames_received = 0;
+	std::atomic<bool> found_nontransparent{false};
+	std::atomic<bool> transparent_warned{false};
+	std::atomic<uint64_t> first_frame_tick{0};
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> diag_staging;
+	uint32_t diag_staging_w = 0;
+	uint32_t diag_staging_h = 0;
 
 	// Optional CPU fallback (enabled only if OBS cannot open the shared handle).
 	std::atomic<bool> cpu_fallback_enabled{false};
@@ -272,6 +279,12 @@ void WgcCapture::Core::DetachDeviceLocked(bool clear_retired)
 	cpu_staging.Reset();
 	cpu_staging_width = 0;
 	cpu_staging_height = 0;
+	diag_staging.Reset();
+	diag_staging_w = 0;
+	diag_staging_h = 0;
+	found_nontransparent.store(false, std::memory_order_release);
+	transparent_warned.store(false, std::memory_order_release);
+	first_frame_tick.store(0, std::memory_order_release);
 	{
 		std::lock_guard<std::mutex> clock(cpu_mutex);
 		cpu_frame.clear();
@@ -372,43 +385,69 @@ void WgcCapture::Core::OnFrameArrived(const wgc::Direct3D11CaptureFramePool &sen
 	if (!source)
 		return;
 
-	// Diagnostic: on the first frame only, read a tiny center block through a small staging
-	// texture so the real BGRA pixel values are visible in the OBS log (black-frame triage).
-	if (!pixel_probe_done) {
-		pixel_probe_done = true;
+	// Diagnostics: read a tiny 4x4 center block through a small staging texture. The first
+	// frame sample is always logged; after that we keep probing until the first opaque
+	// (A > 0) frame appears and log it once.
+	++frames_received;
+	if (frames_received == 1) {
+		uint64_t expected_tick = 0;
+		first_frame_tick.compare_exchange_strong(expected_tick, GetTickCount64(), std::memory_order_acq_rel);
+	}
+	const bool need_probe = !pixel_probe_done || !found_nontransparent.load(std::memory_order_acquire);
+	if (need_probe) {
 		D3D11_TEXTURE2D_DESC src_desc{};
 		source->GetDesc(&src_desc);
-		const uint32_t diag_w = std::min<uint32_t>(4, src_desc.Width);
-		const uint32_t diag_h = std::min<uint32_t>(4, src_desc.Height);
-		if (diag_w > 0 && diag_h > 0) {
-			D3D11_TEXTURE2D_DESC diag_desc{};
-			diag_desc.Width = diag_w;
-			diag_desc.Height = diag_h;
-			diag_desc.MipLevels = 1;
-			diag_desc.ArraySize = 1;
-			diag_desc.Format = kFormat;
-			diag_desc.SampleDesc.Count = 1;
-			diag_desc.Usage = D3D11_USAGE_STAGING;
-			diag_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			Microsoft::WRL::ComPtr<ID3D11Texture2D> diag;
-			if (SUCCEEDED(device->CreateTexture2D(&diag_desc, nullptr, diag.GetAddressOf()))) {
-				const UINT left = (src_desc.Width - diag_w) / 2;
-				const UINT top = (src_desc.Height - diag_h) / 2;
+		const uint32_t probe_w = std::min<uint32_t>(4, src_desc.Width);
+		const uint32_t probe_h = std::min<uint32_t>(4, src_desc.Height);
+		if (probe_w > 0 && probe_h > 0) {
+			if (!diag_staging || diag_staging_w != probe_w || diag_staging_h != probe_h) {
+				D3D11_TEXTURE2D_DESC diag_desc{};
+				diag_desc.Width = probe_w;
+				diag_desc.Height = probe_h;
+				diag_desc.MipLevels = 1;
+				diag_desc.ArraySize = 1;
+				diag_desc.Format = kFormat;
+				diag_desc.SampleDesc.Count = 1;
+				diag_desc.Usage = D3D11_USAGE_STAGING;
+				diag_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				diag_staging.Reset();
+				if (SUCCEEDED(device->CreateTexture2D(&diag_desc, nullptr, diag_staging.GetAddressOf()))) {
+					diag_staging_w = probe_w;
+					diag_staging_h = probe_h;
+				}
+			}
+			if (diag_staging) {
+				const UINT left = (src_desc.Width - probe_w) / 2;
+				const UINT top = (src_desc.Height - probe_h) / 2;
 				D3D11_BOX box{};
 				box.left = left;
 				box.top = top;
 				box.front = 0;
-				box.right = left + diag_w;
-				box.bottom = top + diag_h;
+				box.right = left + probe_w;
+				box.bottom = top + probe_h;
 				box.back = 1;
-				context->CopySubresourceRegion(diag.Get(), 0, 0, 0, 0, source.get(), 0, &box);
+				context->CopySubresourceRegion(diag_staging.Get(), 0, 0, 0, 0, source.get(), 0, &box);
 				D3D11_MAPPED_SUBRESOURCE mapped{};
-				if (SUCCEEDED(context->Map(diag.Get(), 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
+				if (SUCCEEDED(context->Map(diag_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)) &&
+				    mapped.pData) {
 					const uint8_t *px = static_cast<const uint8_t *>(mapped.pData);
-					Log(LOG_INFO,
-					    "WGC: 첫 프레임 픽셀 샘플 (중앙 %ux%u) R=%u G=%u B=%u A=%u (frame=%ux%u)",
-					    diag_w, diag_h, px[2], px[1], px[0], px[3], frame_w, frame_h);
-					context->Unmap(diag.Get(), 0);
+					const uint8_t b = px[0], g = px[1], r = px[2], a = px[3];
+					context->Unmap(diag_staging.Get(), 0);
+					if (!pixel_probe_done) {
+						pixel_probe_done = true;
+						Log(LOG_INFO,
+						    "WGC: 첫 프레임 픽셀 샘플 (중앙 %ux%u) R=%u G=%u B=%u A=%u (frame=%ux%u)",
+						    probe_w, probe_h, r, g, b, a, frame_w, frame_h);
+					}
+					if (a > 0 && !found_nontransparent.load(std::memory_order_acquire)) {
+						found_nontransparent.store(true, std::memory_order_release);
+						const uint64_t next_seq = sequence.load(std::memory_order_relaxed) + 1;
+						Log(LOG_INFO,
+						    "WGC: 첫 비투명 프레임 샘플 R=%u G=%u B=%u A=%u (frame=%ux%u, seq=%llu, mode=%s)",
+						    r, g, b, a, frame_w, frame_h,
+						    static_cast<unsigned long long>(next_seq),
+						    visual_mode.load(std::memory_order_relaxed) ? "visual" : "window");
+					}
 				}
 			}
 		}
@@ -562,6 +601,13 @@ bool WgcCapture::Core::StartWithItem(const std::shared_ptr<Core> &self,
 		first_publish_logged = false;
 		frame_size_warned = false;
 		pixel_probe_done = false;
+		frames_received = 0;
+		found_nontransparent.store(false, std::memory_order_release);
+		transparent_warned.store(false, std::memory_order_release);
+		first_frame_tick.store(0, std::memory_order_release);
+		diag_staging.Reset();
+		diag_staging_w = 0;
+		diag_staging_h = 0;
 
 		const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
 						    D3D_FEATURE_LEVEL_10_0};
@@ -733,6 +779,13 @@ bool WgcCapture::Core::Resize(const std::shared_ptr<Core> &self, uint32_t w, uin
 		first_publish_logged = false;
 		frame_size_warned = false;
 		pixel_probe_done = false;
+		frames_received = 0;
+		found_nontransparent.store(false, std::memory_order_release);
+		transparent_warned.store(false, std::memory_order_release);
+		first_frame_tick.store(0, std::memory_order_release);
+		diag_staging.Reset();
+		diag_staging_w = 0;
+		diag_staging_h = 0;
 		cpu_staging.Reset();
 		cpu_staging_width = 0;
 		cpu_staging_height = 0;
@@ -784,6 +837,39 @@ bool WgcCapture::StartFromVisual(void *visual_abi, uint32_t width, uint32_t heig
 bool WgcCapture::IsVisualMode() const
 {
 	return core_ && core_->visual_mode.load(std::memory_order_acquire);
+}
+
+WgcCapture::Diagnostics WgcCapture::DebugState() const
+{
+	Diagnostics d;
+	if (!core_)
+		return d;
+	d.valid = true;
+	d.running = core_->running.load(std::memory_order_acquire);
+	d.visual_mode = core_->visual_mode.load(std::memory_order_acquire);
+	d.sequence = core_->sequence.load(std::memory_order_acquire);
+	d.observed_sequence = core_->observed_sequence.load(std::memory_order_acquire);
+	d.published = core_->published.load(std::memory_order_acquire);
+	d.generation = core_->generation.load(std::memory_order_acquire);
+	return d;
+}
+
+void WgcCapture::CheckTransparencyWarning()
+{
+	if (!core_)
+		return;
+	if (core_->transparent_warned.load(std::memory_order_acquire) ||
+	    core_->found_nontransparent.load(std::memory_order_acquire))
+		return;
+	const uint64_t first_tick = core_->first_frame_tick.load(std::memory_order_acquire);
+	if (first_tick == 0 || GetTickCount64() - first_tick < 3000)
+		return;
+	bool expected = false;
+	if (!core_->transparent_warned.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+		return;
+	Log(LOG_WARNING,
+	    "WGC: 3초 경과 후에도 모든 프레임이 투명(A=0) — visual/window 캡처 상태 확인 필요 (mode=%s)",
+	    core_->visual_mode.load(std::memory_order_acquire) ? "visual" : "window");
 }
 
 void WgcCapture::DetachAndReleaseDevice()

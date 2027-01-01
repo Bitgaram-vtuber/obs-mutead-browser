@@ -107,6 +107,10 @@ struct MuteAdSource {
 	bool logged_first_reset = false;
 	bool logged_first_render_call = false;
 	bool logged_no_texture_render = false;
+	bool logged_capture_connected = false;
+	bool logged_no_frames_warning = false;
+	bool saw_frame_event = false;
+	uint64_t capture_connected_ms = 0;
 
 	// Video-thread / audio state.
 	AudioCapture audio;
@@ -228,10 +232,24 @@ void ApplySettings(MuteAdSource *data, obs_data_t *settings, bool initial)
 		std::shared_ptr<CaptureSlot> slot = data->slot;
 		runtime.CreateSession(id, width, height, fps, url, data->shared, isolated_audio, audio_profile,
 				      [slot, id](uint64_t session_id, HWND, std::shared_ptr<WgcCapture> capture) {
-					      if (!slot || session_id != id)
+					      const bool matched = session_id == id;
+					      const bool capture_valid = capture != nullptr;
+					      Log(LOG_INFO,
+						  "MuteAd: on_window_ready 호출 (session_id=%llu, id=%llu, matched=%d, capture_valid=%d)",
+						  static_cast<unsigned long long>(session_id),
+						  static_cast<unsigned long long>(id), matched ? 1 : 0,
+						  capture_valid ? 1 : 0);
+					      if (!slot || !matched)
 						      return;
-					      std::lock_guard<std::mutex> lock(slot->mutex);
-					      slot->capture = std::move(capture);
+					      bool assigned = false;
+					      {
+						      std::lock_guard<std::mutex> lock(slot->mutex);
+						      slot->capture = std::move(capture);
+						      assigned = slot->capture != nullptr;
+					      }
+					      Log(LOG_INFO,
+						  "MuteAd: on_window_ready slot->capture 대입 완료 (session_id=%llu, capture_valid=%d)",
+						  static_cast<unsigned long long>(session_id), assigned ? 1 : 0);
 				      });
 		runtime.SetTransparent(id, transparent);
 		runtime.SetBlockAds(id, block_ads);
@@ -428,10 +446,25 @@ void SourceVideoTick(void *ptr, float seconds)
 			Log(LOG_WARNING, "MuteAd: WGC capture 객체가 아직 소스에 연결되지 않았습니다");
 		}
 	} else {
+		if (!data->logged_capture_connected) {
+			data->logged_capture_connected = true;
+			data->capture_connected_ms = GetTickCount64();
+			const WgcCapture::Diagnostics diag = capture->DebugState();
+			Log(LOG_INFO,
+			    "MuteAd: SourceVideoTick capture 연결 완료 (seq=%llu, pub=%llu, gen=%llu, observed=%llu, visual=%d, running=%d)",
+			    static_cast<unsigned long long>(diag.sequence),
+			    static_cast<unsigned long long>(diag.published),
+			    static_cast<unsigned long long>(diag.generation),
+			    static_cast<unsigned long long>(diag.observed_sequence), diag.visual_mode ? 1 : 0,
+			    diag.running ? 1 : 0);
+		}
+		capture->CheckTransparencyWarning();
 		uint32_t slot = 0;
 		uint64_t sequence = 0;
 		uint64_t generation = 0;
 		const WgcCapture::AcquireResult result = capture->AcquireLatest(slot, sequence, generation);
+		if (result != WgcCapture::AcquireResult::NoChange)
+			data->saw_frame_event = true;
 		if (result == WgcCapture::AcquireResult::NewFrame && !data->logged_first_acquire) {
 			data->logged_first_acquire = true;
 			Log(LOG_INFO, "MuteAd: 첫 프레임 acquire (slot=%u, seq=%llu, gen=%llu)", slot,
@@ -440,6 +473,18 @@ void SourceVideoTick(void *ptr, float seconds)
 			data->logged_first_reset = true;
 			Log(LOG_INFO, "MuteAd: WGC publication Reset 수신 (gen=%llu) — 캐시 텍스처를 정리합니다",
 			    static_cast<unsigned long long>(generation));
+		}
+		if (!data->saw_frame_event && !data->logged_no_frames_warning &&
+		    GetTickCount64() - data->capture_connected_ms >= 2000) {
+			data->logged_no_frames_warning = true;
+			const WgcCapture::Diagnostics diag = capture->DebugState();
+			Log(LOG_WARNING,
+			    "MuteAd: 2초 동안 NewFrame/Reset 없음 (capture_valid=%d, running=%d, seq=%llu, observed_seq=%llu, pub=%llu, gen=%llu, visual=%d)",
+			    diag.valid ? 1 : 0, diag.running ? 1 : 0,
+			    static_cast<unsigned long long>(diag.sequence),
+			    static_cast<unsigned long long>(diag.observed_sequence),
+			    static_cast<unsigned long long>(diag.published),
+			    static_cast<unsigned long long>(diag.generation), diag.visual_mode ? 1 : 0);
 		}
 		auto drop_cached_textures = [&]() {
 			if (data->has_drawing_slot)
