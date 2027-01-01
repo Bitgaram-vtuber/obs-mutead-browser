@@ -346,13 +346,13 @@ OBS 기본 상호작용 창 대신 속성 안의 **`상호작용 (한글 지원)
 > - **독립 코드 · 일반 사용:** **[Blue Oak Model License 1.0.0 (BlueOak-1.0.0)](LICENSE)**
 > - **OBS Studio(`libobs`) 플러그인 링크 · 바이너리 배포:** **[GNU GPL v2.0 or later (GPL-2.0-or-later)](LICENSE-GPL-2.0-or-later)**
 >
-> *원래 지키고 싶었던 읽기 쉽고 따뜻한 **`BlueOak-1.0.0`**을 기본으로 두면서, OBS Studio(`libobs`)와도 매끄럽게 어울리도록 **`GPL-2.0-or-later`**를 함께 열어 두었습니다.*
+> *원래 지키고 싶었던 읽기 쉽고 따뜻한 **`BlueOak-1.0.0`**을 기본으로 두면서, OBS Studio(`libobs`, `GPL-2.0+`) 라이선스 조건을 정확히 지키기 위해 **`GPL-2.0-or-later`**를 함께 열어 두었습니다.*
 >
 > MuteAd는 `obs-browser`, `obs-plugintemplate` 등 GPL 라이선스의 OBS 소스 코드를 복사·포크·파생하지 않고, 공개된 `libobs` 플러그인 API만 사용해 독립적으로 작성했습니다.
 
 > [!NOTE]
 > **법적 의무와 별개로, 제작자로서 이 세 가지만 부탁드려요:**
-> 1. **출처·라이선스를 함께 남겨 주세요.** 코드를 가져다 배포하실 때는 `LICENSE` 파일이나 `https://blueoakcouncil.org/license/1.0.0` 링크를 함께 챙겨 주세요. 실수로 빠뜨리셨더라도 **30일 안에만 추가해 주시면 언제든 괜찮습니다!**
+> 1. **출처·라이선스를 함께 남겨 주세요.** 코드를 가져다 배포하실 때는 `LICENSE` · `LICENSE-GPL-2.0-or-later` 파일이나 `https://blueoakcouncil.org/license/1.0.0` 링크를 함께 챙겨 주세요. 실수로 빠뜨리셨더라도 **30일 안에만 추가해 주시면 언제든 괜찮습니다!** *(BlueOak-1.0.0 기준)*
 > 2. **세상을 조금 더 이롭게 하는 데 써 주세요.** 방송하시는 분, 시청자분, 개발자분들께 실제로 도움이 되는 좋은 곳에 보태어 주시면 정말 큰 보람이 될 것 같아요.
 > 3. **개선 아이디어나 실측 결과는 편하게 나눠 주세요.** 포크해서 마음껏 개선하셔도 환영해요! 버그 수정이나 다른 GPU 환경(NVIDIA/AMD/Win10·11)의 테스트 제보가 생기면 [Issues](https://github.com/Bitgaram-vtuber/obs-mutead-browser/issues)로 가볍게 알려 주세요!
 
