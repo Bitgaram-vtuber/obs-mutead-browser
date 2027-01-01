@@ -131,6 +131,8 @@ public:
 	// Recreates the WebView2 controller on the new environment when the mode changes.
 	void SetIsolatedAudio(uint64_t session_id, bool isolated, const std::string &audio_profile);
 	void RefreshCosmetic(uint64_t session_id);
+	// Re-applies global filter changes (cosmetic CSS + scriptlets) to every open session.
+	void RefreshAllFilters();
 	void ReloadAll();
 
 	// Track A (OBS Interact window) input. Coordinates are source pixels; modifiers use

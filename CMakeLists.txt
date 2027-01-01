@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BlueOak-1.0.0
 cmake_minimum_required(VERSION 3.28)
 
-project(mutead VERSION 0.1.0 LANGUAGES CXX)
+project(mutead VERSION 0.2.0 LANGUAGES CXX)
 
 if(NOT WIN32)
 	message(FATAL_ERROR "MuteAd is a Windows-only OBS Studio plugin.")
@@ -29,6 +29,13 @@ endif()
 if(NOT TARGET OBS::libobs)
 	find_package(libobs REQUIRED)
 endif()
+if(NOT TARGET OBS::obs-frontend-api AND NOT TARGET OBS::frontend-api)
+	find_package(obs-frontend-api REQUIRED)
+endif()
+
+# Qt 6 Widgets: supplied by the OBS pre-built Qt6 dependency prefix in CMAKE_PREFIX_PATH
+# (the same Qt that OBS Studio itself uses, so dialogs inherit the active OBS theme).
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 # ---------------------------------------------------------------------------
 # WebView2 SDK (Evergreen runtime only; no Chromium is bundled)
@@ -125,6 +132,8 @@ set(MUTEAD_SOURCES
 	src/mutead-source.cpp
 	src/mutead-source.hpp
 	src/plugin-main.cpp
+	src/settings-dialog.cpp
+	src/settings-dialog.hpp
 	src/util.hpp
 	src/webview-runtime.cpp
 	src/webview-runtime.hpp
@@ -160,9 +169,17 @@ target_include_directories(mutead
 		"${MUTEAD_ROOT_DIR}/crates/mutead-filter-ffi/include"
 		"${MUTEAD_WEBVIEW2_INCLUDE_DIR}")
 
+if(TARGET OBS::obs-frontend-api)
+	set(MUTEAD_OBS_FRONTEND_API OBS::obs-frontend-api)
+else()
+	set(MUTEAD_OBS_FRONTEND_API OBS::frontend-api)
+endif()
+
 target_link_libraries(mutead
 	PRIVATE
 		OBS::libobs
+		${MUTEAD_OBS_FRONTEND_API}
+		Qt6::Widgets
 		"${MUTEAD_WEBVIEW2_LOADER_LIB}"
 		"${MUTEAD_RUST_LIBRARY}"
 		d3d11

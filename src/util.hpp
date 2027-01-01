@@ -218,6 +218,15 @@ inline std::string NewProfileId()
 	return buffer;
 }
 
+inline std::string NowDateString()
+{
+	SYSTEMTIME st{};
+	GetLocalTime(&st);
+	char buffer[16];
+	snprintf(buffer, sizeof(buffer), "%04u-%02u-%02u", st.wYear, st.wMonth, st.wDay);
+	return buffer;
+}
+
 inline std::string NowTimestamp()
 {
 	SYSTEMTIME st{};

@@ -7,6 +7,7 @@
 #include <dcomp.h>
 #include <imm.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <windowsx.h>
 #include <wrl.h>
 #include <wrl/client.h>
@@ -143,11 +144,14 @@ uint32_t PhysicalWindowSize(HWND hwnd, uint32_t pixels)
 	return static_cast<uint32_t>(std::min<uint64_t>(scaled, 0x7fffffffu));
 }
 
-const char *ResourceTypeForContext(COREWEBVIEW2_WEB_RESOURCE_CONTEXT context)
+// Must match the request-type strings recognized by adblock-rust's Request::new
+// (main_frame, sub_frame, stylesheet, script, image, font, xmlhttprequest, media,
+// websocket, ping, csp_report, object, other).
+const char *ResourceTypeForContext(COREWEBVIEW2_WEB_RESOURCE_CONTEXT context, bool main_frame_document)
 {
 	switch (context) {
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT:
-		return "document";
+		return main_frame_document ? "main_frame" : "sub_frame";
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET:
 		return "stylesheet";
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE:
@@ -159,11 +163,9 @@ const char *ResourceTypeForContext(COREWEBVIEW2_WEB_RESOURCE_CONTEXT context)
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT:
 		return "script";
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST:
-		return "xmlhttprequest";
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH:
-		return "xhr";
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE:
-		return "xhr";
+		return "xmlhttprequest";
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET:
 		return "websocket";
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING:
@@ -171,8 +173,103 @@ const char *ResourceTypeForContext(COREWEBVIEW2_WEB_RESOURCE_CONTEXT context)
 	case COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT:
 		return "csp_report";
 	default:
-		return "object";
+		return "other";
 	}
+}
+
+std::string UrlWithoutFragmentOrQuery(const std::string &url)
+{
+	std::string out = url;
+	const size_t hash = out.find('#');
+	if (hash != std::string::npos)
+		out.resize(hash);
+	return out;
+}
+
+bool IsSameDocumentUrl(const std::string &a, const std::string &b)
+{
+	if (a.empty() || b.empty())
+		return false;
+	return _stricmp(UrlWithoutFragmentOrQuery(a).c_str(), UrlWithoutFragmentOrQuery(b).c_str()) == 0;
+}
+
+std::string HostFromUrlForLog(const std::string &url)
+{
+	const size_t scheme = url.find("://");
+	if (scheme == std::string::npos)
+		return "(none)";
+	size_t start = scheme + 3;
+	const size_t at = url.find('@', start);
+	if (at != std::string::npos && at < url.find_first_of("/?#", start))
+		start = at + 1;
+	size_t end = url.find_first_of("/?#", start);
+	if (end == std::string::npos)
+		end = url.size();
+	std::string host = url.substr(start, end - start);
+	const size_t colon = host.rfind(':');
+	if (colon != std::string::npos && host.find(']') == std::string::npos)
+		host.resize(colon);
+	return host.empty() ? "(none)" : host;
+}
+
+int Base64Value(char c)
+{
+	if (c >= 'A' && c <= 'Z')
+		return c - 'A';
+	if (c >= 'a' && c <= 'z')
+		return c - 'a' + 26;
+	if (c >= '0' && c <= '9')
+		return c - '0' + 52;
+	if (c == '+')
+		return 62;
+	if (c == '/')
+		return 63;
+	return -1;
+}
+
+bool Base64Decode(const std::string &input, std::string &out)
+{
+	out.clear();
+	out.reserve((input.size() * 3) / 4);
+	uint32_t acc = 0;
+	int bits = 0;
+	for (char c : input) {
+		if (c == '=' || c == ' ' || c == '\r' || c == '\n' || c == '\t')
+			continue;
+		const int value = Base64Value(c);
+		if (value < 0)
+			return false;
+		acc = (acc << 6) | static_cast<uint32_t>(value);
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			out.push_back(static_cast<char>((acc >> bits) & 0xFF));
+		}
+	}
+	return true;
+}
+
+// Parses an adblock-rust redirect data URL (`data:<mime>;base64,<payload>`).
+bool ParseDataUrl(const std::string &data_url, std::string &mime, std::string &body)
+{
+	if (data_url.rfind("data:", 0) != 0)
+		return false;
+	const size_t comma = data_url.find(',');
+	if (comma == std::string::npos)
+		return false;
+	const std::string meta = data_url.substr(5, comma - 5);
+	const bool is_base64 = meta.size() >= 7 && meta.compare(meta.size() - 7, 7, ";base64") == 0;
+	mime = is_base64 ? meta.substr(0, meta.size() - 7) : meta;
+	const size_t semi = mime.find(';');
+	if (semi != std::string::npos)
+		mime.resize(semi);
+	if (mime.empty())
+		mime = "text/plain";
+	const std::string payload = data_url.substr(comma + 1);
+	if (is_base64)
+		return Base64Decode(payload, body);
+	body = payload;
+	return true;
 }
 
 std::wstring NavigableUrlOrBlank(const std::string &url)
@@ -258,6 +355,12 @@ struct Session {
 	std::string cosmetic_sent;
 	std::string custom_css_sent;
 
+	// Scriptlet (`##+js(...)`) injection state (document-created script registration).
+	std::string scriptlet_url;
+	std::string scriptlet_script;
+	std::wstring scriptlet_script_id;
+	uint64_t scriptlet_seq = 0;
+
 	// Desired/current state.
 	std::string desired_url;
 	std::string current_url;
@@ -281,6 +384,7 @@ struct Session {
 	ComPtr<ICoreWebView2_3> webview3;
 	ComPtr<ICoreWebView2_8> webview8;
 	ComPtr<ICoreWebView2_19> webview19;
+	ComPtr<ICoreWebView2_22> webview22;
 	std::vector<EventTokenEntry> event_tokens;
 
 	bool controller_ready = false;
@@ -666,6 +770,9 @@ struct WebViewRuntime::Impl {
 	void OnNavigationStarting(uint64_t id, ICoreWebView2NavigationStartingEventArgs *args);
 	void OnNavigationCompleted(uint64_t id, ICoreWebView2NavigationCompletedEventArgs *args);
 	void InjectPageCss(uint64_t id, bool force = false);
+	void UpdateScriptletForUrl(Session *session, const std::string &url, bool force = false);
+	void RemoveScriptletScript(Session *session);
+	bool HandlePopupShortcut(const MSG &msg);
 	void EvaluateSleep(Session *session);
 	void ResetRecovery(Session *session);
 	void UpdateBrowserProcessId();
@@ -840,6 +947,32 @@ LRESULT CALLBACK WebViewRuntime::Impl::InteractWndProc(HWND hwnd, UINT message, 
 	return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+bool WebViewRuntime::Impl::HandlePopupShortcut(const MSG &msg)
+{
+	// Track B interact window shortcuts: F5 / Ctrl+R reload the current page while the
+	// native popup (and any child WebView2 window) has focus.
+	if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN)
+		return false;
+	const bool is_f5 = msg.wParam == VK_F5;
+	const bool is_ctrl_r = msg.wParam == 'R' && (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+	if (!is_f5 && !is_ctrl_r)
+		return false;
+	for (auto &entry : sessions) {
+		Session *session = entry.second.get();
+		if (!session || !session->popup_active || !session->popup_hwnd || !IsWindow(session->popup_hwnd))
+			continue;
+		if (msg.hwnd != session->popup_hwnd && !IsChild(session->popup_hwnd, msg.hwnd))
+			continue;
+		if (session->webview) {
+			ResetRecovery(session);
+			session->webview->Reload();
+			Log(LOG_DEBUG, "MuteAd: 상호작용 창 단축키 새로고침 (%s)", is_f5 ? "F5" : "Ctrl+R");
+		}
+		return true;
+	}
+	return false;
+}
+
 void WebViewRuntime::Impl::ThreadMain()
 {
 	// STA: WebView2 controllers and the composition controller require an STA with a pump.
@@ -876,6 +1009,8 @@ void WebViewRuntime::Impl::ThreadMain()
 
 	MSG msg{};
 	while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+		if (HandlePopupShortcut(msg))
+			continue;
 		TranslateMessage(&msg);
 		DispatchMessageW(&msg);
 	}
@@ -1007,11 +1142,14 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	// (3) Controller / Composition.
 	session.controller_ready = false;
 	session.suspending = false;
+	RemoveScriptletScript(&session);
+	++session.scriptlet_seq;
 	RemoveEventHandlers(&session);
 	if (session.composition)
 		session.composition->put_RootVisualTarget(nullptr);
 	if (session.controller)
 		session.controller->Close();
+	session.webview22.Reset();
 	session.webview19.Reset();
 	session.webview8.Reset();
 	session.webview3.Reset();
@@ -1205,6 +1343,7 @@ void WebViewRuntime::Impl::OnControllerCreated(uint64_t id, HRESULT result,
 	session->webview.As(&session->webview3);
 	session->webview.As(&session->webview8);
 	session->webview.As(&session->webview19);
+	session->webview.As(&session->webview22);
 
 	ApplySettings(session);
 	RegisterEventHandlers(session);
@@ -1212,6 +1351,9 @@ void WebViewRuntime::Impl::OnControllerCreated(uint64_t id, HRESULT result,
 	session->controller_ready = true;
 	session->shared->page_loaded.store(false);
 	RecomputeAudioOwners();
+	// Register the page's scriptlets before the first navigation so they run before any
+	// page script (required for YouTube player initialization).
+	UpdateScriptletForUrl(session, session->desired_url, true);
 
 	session->webview->Navigate(NavigableUrlOrBlank(session->desired_url).c_str());
 	EvaluateSleep(session);
@@ -1226,11 +1368,14 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 	session->mouse_left_down = false;
 	session->mouse_middle_down = false;
 	session->mouse_right_down = false;
+	RemoveScriptletScript(session);
+	++session->scriptlet_seq;
 	RemoveEventHandlers(session);
 	if (session->composition)
 		session->composition->put_RootVisualTarget(nullptr);
 	if (session->controller)
 		session->controller->Close();
+	session->webview22.Reset();
 	session->webview19.Reset();
 	session->webview8.Reset();
 	session->webview3.Reset();
@@ -1247,6 +1392,9 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 	session->cosmetic_script.clear();
 	session->cosmetic_sent.clear();
 	session->custom_css_sent.clear();
+	session->scriptlet_url.clear();
+	session->scriptlet_script.clear();
+	session->scriptlet_script_id.clear();
 	if (session->shared) {
 		session->shared->page_loaded.store(false);
 		session->shared->audio_playing.store(false);
@@ -1321,7 +1469,21 @@ void WebViewRuntime::Impl::RegisterEventHandlers(Session *session)
 	};
 
 	// Network-stage ad blocking only (WebResourceRequested), never page-script rewriting.
-	webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+	// Prefer request source kinds (document + shared worker + service worker) when supported
+	// so ads fetched through Service Workers are intercepted too.
+	if (!session->webview22)
+		session->webview.As(&session->webview22);
+	bool source_kinds_ok = false;
+	if (session->webview22) {
+		const HRESULT filter_hr = session->webview22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+			L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+			COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+		source_kinds_ok = SUCCEEDED(filter_hr);
+		if (!source_kinds_ok)
+			Log(LOG_DEBUG, "MuteAd: 요청 소스 종류 필터 등록 실패 (%s), 기본 필터로 대체", HrString(filter_hr).c_str());
+	}
+	if (!source_kinds_ok)
+		webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
 	{
 		EventRegistrationToken token{};
 		if (SUCCEEDED(webview->add_WebResourceRequested(
@@ -1528,7 +1690,12 @@ void WebViewRuntime::Impl::OnWebResourceRequested(uint64_t id, ICoreWebView2WebR
 
 	COREWEBVIEW2_WEB_RESOURCE_CONTEXT context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_OTHER;
 	args->get_ResourceContext(&context);
-	const char *type = ResourceTypeForContext(context);
+	// Distinguish the top-level document (main_frame) from iframe documents (sub_frame) so
+	// $document and $subdocument rules are applied accurately.
+	const bool main_frame_document =
+		context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT &&
+		(IsSameDocumentUrl(url, session->current_url) || IsSameDocumentUrl(url, session->desired_url));
+	const char *type = ResourceTypeForContext(context, main_frame_document);
 
 	// Avoid allocating a UTF-8 method string for the overwhelmingly common GET case.
 	std::string method_holder;
@@ -1540,29 +1707,86 @@ void WebViewRuntime::Impl::OnWebResourceRequested(uint64_t id, ICoreWebView2WebR
 			method_text = method_holder.c_str();
 	}
 
-	// Origin note: this handler stays synchronous with no deferral. `current_url` is the
-	// top-level document URL and is used as the source URL for subresources, including
-	// iframe subresources. The request's Referer header is not used to derive an iframe
-	// origin: it can be omitted or altered by page policy (referrerPolicy / no-referrer),
-	// is absent on many requests, and looking it up via ICoreWebView2HttpRequestHeaders
-	// would add COM/UTF-8 work to every request on the UI thread. The resulting limitation
-	// (cross-origin iframe subresources are evaluated against the top-level page origin,
-	// while whitelisted document/iframe navigations are still matched by target URL) is
-	// documented in ARCHITECTURE.md.
-	if (!FilterService::Instance().ffi().CheckRequest(url, session->current_url, type, method_text))
+	// Origin/source URL: main-frame navigations are their own source. For subresources,
+	// iframe documents and Service Worker requests, prefer the real Referer header when it
+	// is present and HTTP(S) (improves third-party detection for iframes/frames), and fall
+	// back to the top-level document URL. Referer can be omitted by page referrer policy,
+	// so it is an optional enhancement rather than a requirement; the fast synchronous path
+	// is preserved.
+	std::string source_url = main_frame_document ? url : session->current_url;
+	if (!main_frame_document) {
+		ComPtr<ICoreWebView2HttpRequestHeaders> headers;
+		if (SUCCEEDED(request->get_Headers(headers.GetAddressOf())) && headers) {
+			CoTaskString referer;
+			if (SUCCEEDED(headers->GetHeader(L"Referer", &referer.value)) && referer.value) {
+				const std::string candidate = WideToUtf8(referer.value);
+				if (IsHttpLikeUrl(candidate))
+					source_url = candidate;
+			}
+		}
+	}
+
+	FilterService &service = FilterService::Instance();
+	const RequestDecision decision = service.ffi().CheckRequest(url, source_url, type, method_text);
+	if (!decision.blocked)
 		return;
 
 	ComPtr<ICoreWebView2WebResourceResponse> response;
-	const HRESULT hr = session->env_ref->CreateWebResourceResponse(
-		nullptr, 403, L"Blocked by MuteAd", L"Content-Type: text/plain\r\n", response.GetAddressOf());
-	if (SUCCEEDED(hr) && response)
-		args->put_Response(response.Get());
+	bool redirected = false;
+	if (!decision.redirect.empty()) {
+		// adblock-rust resolved a $redirect/$redirect-rule resource to a data: URL (empty JS,
+		// empty CSS, 1x1 GIF, ...). Return it as a 200 OK response instead of a 403 so
+		// anti-adblock scripts see a plausible resource and retry loops are reduced.
+		std::string mime;
+		std::string body;
+		if (ParseDataUrl(decision.redirect, mime, body)) {
+			IStream *stream = SHCreateMemStream(reinterpret_cast<const BYTE *>(body.data()),
+							    static_cast<UINT>(body.size()));
+			if (!stream) {
+				HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, body.empty() ? 1 : body.size());
+				if (memory) {
+					if (!body.empty()) {
+						if (void *ptr = GlobalLock(memory)) {
+							memcpy(ptr, body.data(), body.size());
+							GlobalUnlock(memory);
+						}
+					}
+					CreateStreamOnHGlobal(memory, TRUE, &stream);
+				}
+			}
+			if (stream) {
+				const std::wstring headers =
+					L"Content-Type: " + Utf8ToWide(mime) +
+					L"\r\nAccess-Control-Allow-Origin: *\r\n"
+					L"Cross-Origin-Resource-Policy: cross-origin\r\nCache-Control: no-store\r\n";
+				const HRESULT hr = session->env_ref->CreateWebResourceResponse(
+					stream, 200, L"OK", headers.c_str(), response.GetAddressOf());
+				stream->Release();
+				if (SUCCEEDED(hr) && response) {
+					args->put_Response(response.Get());
+					redirected = true;
+				}
+			}
+		}
+		if (!redirected) {
+			Log(LOG_DEBUG, "MuteAd: redirect 리소스 해석 실패, 403으로 대체");
+		}
+	}
+	if (!redirected) {
+		response.Reset();
+		const HRESULT hr = session->env_ref->CreateWebResourceResponse(
+			nullptr, 403, L"Blocked by MuteAd", L"Content-Type: text/plain\r\n", response.GetAddressOf());
+		if (SUCCEEDED(hr) && response)
+			args->put_Response(response.Get());
+	}
 
 	const uint64_t count = session->shared->blocked_requests.fetch_add(1, std::memory_order_relaxed) + 1;
+	service.RecordBlockedRequest(url);
 	// Formatting a log line on every blocked request costs more than the match itself; only
 	// log the first few requests and periodic summaries.
 	if (count <= 5 || count % 100 == 0)
-		Log(LOG_DEBUG, "MuteAd: 차단 #%llu [%s] %s", static_cast<unsigned long long>(count), type, url.c_str());
+		Log(LOG_DEBUG, "MuteAd: 차단 #%llu [%s%s] %s", static_cast<unsigned long long>(count), type,
+		    redirected ? ",redirect" : "", url.c_str());
 }
 
 void WebViewRuntime::Impl::OnNewWindowRequested(uint64_t id, ICoreWebView2NewWindowRequestedEventArgs *args)
@@ -1847,6 +2071,7 @@ void WebViewRuntime::Impl::OnNavigationStarting(uint64_t id, ICoreWebView2Naviga
 	session->cosmetic_script.clear();
 	session->cosmetic_sent.clear();
 	session->custom_css_sent.clear();
+	UpdateScriptletForUrl(session, session->current_url);
 	RecomputeAudioOwners();
 }
 
@@ -1860,8 +2085,76 @@ void WebViewRuntime::Impl::OnNavigationCompleted(uint64_t id, ICoreWebView2Navig
 	session->shared->page_loaded.store(success != FALSE);
 	if (success)
 		ResetRecovery(session);
+	UpdateScriptletForUrl(session, session->current_url);
 	InjectPageCss(id);
 	EvaluateSleep(session);
+}
+
+void WebViewRuntime::Impl::RemoveScriptletScript(Session *session)
+{
+	if (!session)
+		return;
+	const std::wstring script_id = session->scriptlet_script_id;
+	session->scriptlet_script_id.clear();
+	if (!script_id.empty() && session->webview)
+		session->webview->RemoveScriptToExecuteOnDocumentCreated(script_id.c_str());
+}
+
+void WebViewRuntime::Impl::UpdateScriptletForUrl(Session *session, const std::string &url, bool force)
+{
+	if (!session || !session->webview)
+		return;
+	if (url.empty() || !IsHttpLikeUrl(url)) {
+		if (!session->scriptlet_script_id.empty() || !session->scriptlet_script.empty()) {
+			++session->scriptlet_seq;
+			RemoveScriptletScript(session);
+			session->scriptlet_url.clear();
+			session->scriptlet_script.clear();
+		}
+		return;
+	}
+	const std::string script = FilterService::Instance().ffi().InjectedScript(url);
+	// Skip re-registration only when nothing changed and a previous registration already
+	// completed (or there is nothing to inject); a still-pending registration is retried on
+	// NavigationStarting so the upcoming document reliably gets the scriptlet.
+	if (!force && url == session->scriptlet_url && script == session->scriptlet_script &&
+	    (script.empty() || !session->scriptlet_script_id.empty()))
+		return;
+	++session->scriptlet_seq;
+	session->scriptlet_url = url;
+	session->scriptlet_script = script;
+	// Remove the previous document-created registration first so an old host's scriptlet
+	// cannot run on the new document.
+	RemoveScriptletScript(session);
+	if (script.empty())
+		return;
+	const uint64_t id = session->id;
+	const uint64_t seq = session->scriptlet_seq;
+	const std::wstring wide_script = Utf8ToWide(script);
+	auto handler = Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+		[this, id, seq](HRESULT result, LPCWSTR script_id) -> HRESULT {
+			Session *current = FindSession(id);
+			if (!current || !current->webview)
+				return S_OK;
+			if (FAILED(result) || !script_id || !*script_id) {
+				if (FAILED(result))
+					Log(LOG_WARNING, "MuteAd: scriptlet 등록 실패 (%s)", HrString(result).c_str());
+				return S_OK;
+			}
+			if (seq != current->scriptlet_seq) {
+				current->webview->RemoveScriptToExecuteOnDocumentCreated(script_id);
+				return S_OK;
+			}
+			if (!current->scriptlet_script_id.empty())
+				current->webview->RemoveScriptToExecuteOnDocumentCreated(current->scriptlet_script_id.c_str());
+			current->scriptlet_script_id = script_id;
+			Log(LOG_INFO, "MuteAd: scriptlet 주입 등록 (host=%s, %zu bytes)",
+			    HostFromUrlForLog(current->scriptlet_url).c_str(), current->scriptlet_script.size());
+			return S_OK;
+		});
+	const HRESULT hr = session->webview->AddScriptToExecuteOnDocumentCreated(wide_script.c_str(), handler.Get());
+	if (FAILED(hr))
+		Log(LOG_WARNING, "MuteAd: scriptlet 등록 호출 실패 (%s)", HrString(hr).c_str());
 }
 
 void WebViewRuntime::Impl::InjectPageCss(uint64_t id, bool force)
@@ -2812,6 +3105,30 @@ void WebViewRuntime::SetCustomCss(uint64_t session_id, const std::string &custom
 void WebViewRuntime::RefreshCosmetic(uint64_t session_id)
 {
 	impl_->PostTask([this, session_id] { impl_->InjectPageCss(session_id, true); });
+}
+
+void WebViewRuntime::RefreshAllFilters()
+{
+	impl_->PostTask([this] {
+		auto ignore = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+			[](HRESULT, LPCWSTR) -> HRESULT { return S_OK; });
+		for (auto &entry : impl_->sessions) {
+			Session *session = entry.second.get();
+			if (!session)
+				continue;
+			impl_->InjectPageCss(session->id, true);
+			if (!session->webview)
+				continue;
+			impl_->UpdateScriptletForUrl(
+				session, session->current_url.empty() ? session->desired_url : session->current_url, true);
+			// Apply the freshly computed scriptlet to the already-open document too (the
+			// DocumentCreated registration covers the next navigation).
+			if (!session->scriptlet_script.empty()) {
+				const std::wstring script = Utf8ToWide(session->scriptlet_script);
+				session->webview->ExecuteScript(script.c_str(), ignore.Get());
+			}
+		}
+	});
 }
 
 void WebViewRuntime::ReloadAll()

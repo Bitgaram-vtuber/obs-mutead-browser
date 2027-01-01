@@ -3,24 +3,42 @@
 
 #include "filter-service.hpp"
 #include "mutead-source.hpp"
+#include "settings-dialog.hpp"
 #include "webview-runtime.hpp"
 
+#include <obs-frontend-api.h>
 #include <obs-module.h>
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("mutead", "en-US")
 
+namespace {
+
+void OnToolsSettingsClicked(void *)
+{
+	mutead::OpenSettingsDialog();
+}
+
+void OnToolsWebView2GuideClicked(void *)
+{
+	mutead::ShowWebView2MissingGuide();
+}
+
+} // namespace
+
 bool obs_module_load(void)
 {
 	if (!mutead::WebViewRuntime::Instance().Start()) {
-		blog(LOG_WARNING,
-		     "[MuteAd] Microsoft Edge WebView2 Runtime을 찾을 수 없어 플러그인을 비활성화합니다. "
-		     "WebView2 Evergreen Runtime을 설치한 뒤 OBS를 다시 시작하세요.");
-		return false;
+		// Keep the module loaded with a friendly guide menu item instead of a hard failure.
+		blog(LOG_WARNING, "[MuteAd] %s", obs_module_text("MuteAd.WebView2.Missing.Log"));
+		obs_frontend_add_tools_menu_item(obs_module_text("MuteAd.Tools.WebView2Guide"),
+						 OnToolsWebView2GuideClicked, nullptr);
+		return true;
 	}
 
 	mutead::FilterService::Instance().Start();
 	obs_register_source(mutead::MuteAdSourceInfo());
+	obs_frontend_add_tools_menu_item(obs_module_text("MuteAd.Tools.Settings"), OnToolsSettingsClicked, nullptr);
 	blog(LOG_INFO, "[MuteAd] 플러그인 로드 완료 (WebView2 %s, ABI v%u)",
 	     mutead::WebViewRuntime::Instance().BrowserVersion().c_str(), mutead::AbiVersion());
 	return true;

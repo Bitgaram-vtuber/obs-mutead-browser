@@ -11,11 +11,13 @@ pub mod config;
 pub mod engine;
 pub mod lists;
 pub mod scripts;
+pub mod stats;
 pub mod whitelist;
 
 pub use config::{FilterConfig, ListVariant};
 pub use engine::{CoreError, EngineBundle, MatchOutcome, SharedEngine};
 pub use lists::{BuiltinList, BUILTIN_LISTS};
+pub use stats::{domain_from_url, BlockedStats};
 
 /// Core ABI-level version string.
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -248,7 +250,11 @@ mod tests {
         assert_eq!(normalize_domain_entry(".example.com"), Some("example.com".to_string()));
         assert_eq!(
             normalize_domain_entry("https://user@www.example.com:8443/path?q=1"),
-            Some("www.example.com".to_string())
+            Some("example.com".to_string())
+        );
+        assert_eq!(
+            normalize_domain_entry("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            Some("youtube.com".to_string())
         );
         assert_eq!(normalize_domain_entry("not a domain"), None);
         assert_eq!(normalize_domain_entry("localhost"), Some("localhost".to_string()));
@@ -518,6 +524,95 @@ mod tests {
                 "GET"
             )
             .blocked);
+    }
+
+    #[test]
+    fn bundled_resources_include_required_scriptlets() {
+        let count = engine::bundled_resource_count();
+        assert!(count > 100, "expected bundled resources, got {count}");
+        let raw = include_str!("../resources/mutead-resources.json");
+        for name in [
+            "set-constant.js",
+            "json-prune.js",
+            "remove-node-text.js",
+            "abort-current-script.js",
+            "abort-on-property-read.js",
+            "json-prune-fetch-response.js",
+            "trusted-replace-xhr-response.js",
+            "trusted-replace-fetch-response.js",
+            "noop.js",
+            "noop.css",
+            "1x1.gif",
+        ] {
+            assert!(raw.contains(&format!("\"name\":\"{name}\"")), "missing resource {name}");
+        }
+    }
+
+    #[test]
+    fn scriptlet_injected_script_respects_filters_and_whitelist() {
+        let engine = SharedEngine::new();
+        engine
+            .set_list_text(
+                "easylist",
+                "example.com##+js(set-constant, adBlockFlag, true)\n||ads.example.test^$script\n",
+            )
+            .unwrap();
+        engine.rebuild().unwrap();
+        let script = engine
+            .injected_script("https://www.example.com/watch?v=1")
+            .expect("scriptlet script expected");
+        assert!(script.contains("setConstant") || script.contains("set-constant"));
+        assert!(script.contains("adBlockFlag"));
+        assert!(script.starts_with("(function()"));
+        // Unrelated hosts get nothing.
+        assert!(engine.injected_script("https://other.test/").is_none());
+        // Whitelisted host (including pasted full URL normalized to domain) gets nothing.
+        let mut config = FilterConfig::default();
+        config.whitelist = vec!["https://www.example.com/watch?v=1".to_string()];
+        engine.configure(config).unwrap();
+        assert!(engine.injected_script("https://www.example.com/watch?v=1").is_none());
+        // Cosmetic toggle off must not disable scriptlets (YouTube ads need them).
+        let mut config = FilterConfig::default();
+        config.cosmetic = false;
+        engine.configure(config).unwrap();
+        assert!(engine.injected_script("https://www.example.com/watch?v=1").is_some());
+    }
+
+    #[test]
+    fn redirect_rule_returns_data_url_and_sub_frame_type_is_matched() {
+        let engine = SharedEngine::new();
+        engine
+            .set_list_text(
+                "easylist",
+                "||ads.example.test^$script,redirect=noop.js\n||frame-ads.example.test^$subdocument\n",
+            )
+            .unwrap();
+        engine.rebuild().unwrap();
+        let blocked = engine.check_request(
+            "https://ads.example.test/ad.js",
+            "https://news.example.org/",
+            "script",
+            "GET",
+        );
+        assert!(blocked.blocked);
+        let redirect = blocked.redirect.expect("redirect data url expected");
+        assert!(redirect.starts_with("data:application/javascript;base64,"));
+        // sub_frame / subdocument type must match $subdocument rules.
+        let sub = engine.check_request(
+            "https://frame-ads.example.test/slot.html",
+            "https://news.example.org/",
+            "sub_frame",
+            "GET",
+        );
+        assert!(sub.blocked);
+        // main_frame must not match a $subdocument-only rule.
+        let main = engine.check_request(
+            "https://frame-ads.example.test/slot.html",
+            "https://frame-ads.example.test/slot.html",
+            "main_frame",
+            "GET",
+        );
+        assert!(!main.blocked);
     }
 
     #[test]

@@ -23,7 +23,7 @@
 ; App version. The CI workflow passes /DMyAppVersion=<version>; the default
 ; here matches the latest published release.
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.1"
+  #define MyAppVersion "0.2.0"
 #endif
 
 ; Folder holding the staged plugin files (mutead.dll, bin\64bit\mutead.dll,
@@ -149,6 +149,7 @@ english.ReadyNotes=Good to know
 english.ReadyNoteOBS=Please close OBS Studio before installing.
 english.ReadyNoteAfter=After installing, restart OBS and add [+] → "MuteAd Browser (Ad-Block)".
 english.ReadyNoteKeep=Your existing OBS settings and filter cache are kept as they are.
+english.UninstallRemoveSettings=Also remove your MuteAd filter settings (exception sites, custom rules, stats, etc.)?%n%nYes: delete the filter settings too.%nNo (default): keep the filter settings.
 
 ; ---- Korean ----
 korean.OBSRunning=OBS Studio가 실행 중입니다.%n%n플러그인을 안전하게 설치하려면 OBS Studio를 완전히 종료한 뒤 [다시 시도]를 눌러 주세요.%n[취소]를 누르면 설치를 종료합니다.
@@ -165,6 +166,7 @@ korean.ReadyNotes=참고
 korean.ReadyNoteOBS=설치 전에 OBS Studio를 꼭 종료해 주세요.
 korean.ReadyNoteAfter=설치 후 OBS를 다시 시작하면 [+] → [MuteAd 브라우저 (광고 차단)]이 나타나요.
 korean.ReadyNoteKeep=기존 OBS 설정과 필터 캐시는 그대로 유지됩니다.
+korean.UninstallRemoveSettings=MuteAd 필터 설정(예외 사이트·커스텀 규칙·통계 등)도 함께 지울까요?%n%n[예]: 필터 설정도 함께 삭제합니다.%n[아니요](기본): 필터 설정을 그대로 유지합니다.
 
 [Files]
 ; Layout matches the MuteAd-windows-x64.zip package and the official
@@ -244,6 +246,19 @@ begin
     begin
       Result := False;
       Exit;
+    end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  // Default (IDNO) keeps the user's filter settings; only an explicit Yes removes them.
+  if CurUninstallStep = usUninstall then
+  begin
+    if SuppressibleMsgBox(CustomMessage('UninstallRemoveSettings'), mbConfirmation, MB_YESNO, IDNO) = IDYES then
+    begin
+      DelTree(ExpandConstant('{userappdata}\obs-studio\plugin_config\mutead'), True, True, True);
+      DelTree(ExpandConstant('{localappdata}\MuteAd\filter-cache'), True, True, True);
     end;
   end;
 end;

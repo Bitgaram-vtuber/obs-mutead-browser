@@ -183,6 +183,23 @@ struct MuteAdMatch mutead_engine_check_request(struct MuteAdEngine *engine,
                                                const char *method);
 
 /**
+ * Evaluates a network request and also reports an optional `$redirect=` body. When the
+ * request is blocked by a redirect rule, `*redirect_out` receives an owned C string (a
+ * `data:<mime>;base64,...` URL) that must be freed with [`mutead_string_free`]; otherwise it
+ * is set to null.
+ *
+ * # Safety
+ * `engine` must be a live handle; string arguments must be null or valid NUL-terminated UTF-8;
+ * `redirect_out` must be a valid writable pointer.
+ */
+struct MuteAdMatch mutead_engine_check_request_ex(struct MuteAdEngine *engine,
+                                                  const char *url,
+                                                  const char *source_url,
+                                                  const char *resource_type,
+                                                  const char *method,
+                                                  char **redirect_out);
+
+/**
  * Popup blocking decision (`NewWindowRequested`). Returns 1 when the popup should be blocked.
  *
  * # Safety
@@ -228,6 +245,25 @@ char *mutead_engine_stats_json(struct MuteAdEngine *engine);
 char *mutead_engine_cosmetic_script(struct MuteAdEngine *engine, const char *url);
 
 /**
+ * Returns the scriptlet (`##+js(...)`) injection script for `url`, or an empty string when
+ * disabled, whitelisted, or no scriptlet matches. Free with [`mutead_string_free`].
+ *
+ * # Safety
+ * `engine` must be a live handle and `url` null or a valid NUL-terminated UTF-8 string.
+ */
+char *mutead_engine_injected_script(struct MuteAdEngine *engine, const char *url);
+
+/**
+ * Normalizes a user supplied whitelist entry or full URL (e.g.
+ * `https://www.youtube.com/watch?v=...`) to a bare domain (`youtube.com`). Returns an empty
+ * string when invalid. Free with [`mutead_string_free`].
+ *
+ * # Safety
+ * `input` must be null or a valid NUL-terminated UTF-8 string.
+ */
+char *mutead_normalize_domain(const char *input);
+
+/**
  * Returns the built-in list catalogue as JSON: `[{key,name,url,variant}]`.
  * Free with [`mutead_string_free`].
  */
@@ -238,6 +274,36 @@ char *mutead_builtin_lists_json(void);
  * Free with [`mutead_string_free`].
  */
 char *mutead_realtime_hook_script(void);
+
+/**
+ * Records one blocked/redirected request URL for the local date `today` (`YYYY-MM-DD`).
+ *
+ * # Safety
+ * `url` and `today` must be null or valid NUL-terminated UTF-8 strings.
+ */
+void mutead_stats_record(const char *url, const char *today);
+
+/**
+ * Clears the blocked-request statistics for the local date `today`.
+ *
+ * # Safety
+ * `today` must be null or a valid NUL-terminated UTF-8 string.
+ */
+void mutead_stats_clear(const char *today);
+
+/**
+ * Returns the stats snapshot as JSON: `{total,today,date,top:[[domain,count],...]}`.
+ * Free with [`mutead_string_free`].
+ */
+char *mutead_stats_json(void);
+
+/**
+ * Restores a stats JSON snapshot saved earlier (rolls `today` over when the date differs).
+ *
+ * # Safety
+ * `json` and `today` must be null or valid NUL-terminated UTF-8 strings.
+ */
+void mutead_stats_restore_json(const char *json, const char *today);
 
 #ifdef __cplusplus
 }  // extern "C"

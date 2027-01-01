@@ -18,6 +18,13 @@ struct BuiltinFilterList {
 	std::string variant; // "standard" | "unified" | "classic" | ""
 };
 
+struct RequestDecision {
+	bool blocked = false;
+	bool important = false;
+	// `data:<mime>;base64,...` URL from a `$redirect=` / `$redirect-rule` match, or empty.
+	std::string redirect;
+};
+
 // Owns one opaque MuteAdEngine token. All tokens share the process-wide Rust engine whose
 // configuration snapshot is an immutable Arc swapped atomically. Not copyable.
 class FilterFfi {
@@ -34,11 +41,16 @@ public:
 	bool ClearListText(const std::string &key, std::string *message = nullptr);
 	bool Rebuild(std::string *message = nullptr);
 
-	bool CheckRequest(const std::string &url, const std::string &source_url, const char *resource_type,
-			  const char *method) const;
+	RequestDecision CheckRequest(const std::string &url, const std::string &source_url, const char *resource_type,
+				     const char *method) const;
 	bool ShouldBlockPopup(const std::string &opener_url, const std::string &target_url, bool user_initiated) const;
 	std::string CosmeticScript(const std::string &url) const;
+	std::string InjectedScript(const std::string &url) const;
 	std::string StatsJson() const;
+	void RecordBlocked(const std::string &url, const std::string &today) const;
+	void ClearBlockStats(const std::string &today) const;
+	std::string BlockStatsJson() const;
+	void RestoreBlockStats(const std::string &json, const std::string &today) const;
 	uint64_t Generation() const;
 	std::string CacheKey() const;
 	bool ExportSnapshot(std::string &out) const;
@@ -50,6 +62,7 @@ private:
 
 std::vector<BuiltinFilterList> LoadBuiltinLists();
 std::string RealtimeHookScript();
+std::string NormalizeDomainEntry(const std::string &raw);
 uint32_t AbiVersion();
 
 } // namespace mutead

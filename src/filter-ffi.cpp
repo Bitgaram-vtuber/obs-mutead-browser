@@ -94,16 +94,24 @@ bool FilterFfi::Rebuild(std::string *message)
 	return ok;
 }
 
-bool FilterFfi::CheckRequest(const std::string &url, const std::string &source_url, const char *resource_type,
-			     const char *method) const
+RequestDecision FilterFfi::CheckRequest(const std::string &url, const std::string &source_url,
+					const char *resource_type, const char *method) const
 {
+	RequestDecision decision;
 	if (!engine_)
-		return false;
+		return decision;
 	const char *type = resource_type ? resource_type : "other";
 	const char *verb = (method && *method) ? method : "GET";
-	MuteAdMatch match =
-		mutead_engine_check_request(engine_, url.c_str(), source_url.c_str(), type, verb);
-	return match.blocked != 0;
+	char *redirect = nullptr;
+	MuteAdMatch match = mutead_engine_check_request_ex(engine_, url.c_str(), source_url.c_str(), type, verb,
+							   &redirect);
+	decision.blocked = match.blocked != 0;
+	decision.important = match.important != 0;
+	if (redirect) {
+		decision.redirect.assign(redirect);
+		mutead_string_free(redirect);
+	}
+	return decision;
 }
 
 bool FilterFfi::ShouldBlockPopup(const std::string &opener_url, const std::string &target_url,
@@ -120,6 +128,13 @@ std::string FilterFfi::CosmeticScript(const std::string &url) const
 	if (!engine_)
 		return {};
 	return TakeOwnedString(mutead_engine_cosmetic_script(engine_, url.c_str()));
+}
+
+std::string FilterFfi::InjectedScript(const std::string &url) const
+{
+	if (!engine_)
+		return {};
+	return TakeOwnedString(mutead_engine_injected_script(engine_, url.c_str()));
 }
 
 std::string FilterFfi::StatsJson() const
@@ -172,6 +187,41 @@ bool FilterFfi::RestoreSnapshot(const std::string &data, const std::string &expe
 	bool ok = false;
 	TakeStatus(status, &ok);
 	return ok;
+}
+
+void FilterFfi::RecordBlocked(const std::string &url, const std::string &today) const
+{
+	if (!engine_ || url.empty() || today.empty())
+		return;
+	mutead_stats_record(url.c_str(), today.c_str());
+}
+
+void FilterFfi::ClearBlockStats(const std::string &today) const
+{
+	if (!engine_)
+		return;
+	mutead_stats_clear(today.c_str());
+}
+
+std::string FilterFfi::BlockStatsJson() const
+{
+	if (!engine_)
+		return "{}";
+	return TakeOwnedString(mutead_stats_json());
+}
+
+void FilterFfi::RestoreBlockStats(const std::string &json, const std::string &today) const
+{
+	if (!engine_)
+		return;
+	mutead_stats_restore_json(json.c_str(), today.c_str());
+}
+
+std::string NormalizeDomainEntry(const std::string &raw)
+{
+	if (raw.empty())
+		return {};
+	return TakeOwnedString(mutead_normalize_domain(raw.c_str()));
 }
 
 uint32_t AbiVersion()

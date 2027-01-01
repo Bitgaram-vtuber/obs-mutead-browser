@@ -28,6 +28,7 @@ struct GlobalFilterSettings {
 	std::vector<std::string> custom_rules;
 	std::vector<std::string> whitelist;
 	std::string last_update; // "YYYY-MM-DD HH:MM:SS" (local time) or empty
+	bool last_update_failed = false;
 };
 
 // Single shared instance owning the global Rust engine handle, cached filter texts and the
@@ -45,6 +46,18 @@ public:
 	void ApplySettings(const GlobalFilterSettings &settings);
 	void UpdateNow();
 	std::string LastUpdateText() const;
+	// Friendly one-line status for the settings dialog ("Last update: ..." or a friendly
+	// failure hint when the last refresh failed).
+	std::string LastUpdateSummary() const;
+
+	// Settings / cache folder path (empty when unavailable). Also used by the settings dialog.
+	std::string ConfigDir() const;
+
+	// Lightweight blocked-request statistics (memory aggregated, one small JSON on exit).
+	void RecordBlockedRequest(const std::string &url);
+	std::string BlockStatsJson() const;
+	void ClearBlockStats();
+	void SaveBlockStats() const;
 
 	// Runs one refresh synchronously on the calling thread. Exposed for tests/diagnostics.
 	void RefreshNow(bool force);
@@ -63,7 +76,7 @@ private:
 	GlobalFilterSettings Sanitize(const GlobalFilterSettings &raw) const;
 
 	std::string ConfigPath() const;
-	std::string ConfigDir() const;
+	std::string StatsFilePath() const;
 	bool EnsureConfigDirectory() const;
 	void LogConfigDirFailureOnce(const std::string &dir) const;
 	std::wstring CachePath(const std::string &key) const;

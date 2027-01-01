@@ -40,6 +40,20 @@ Unified, which per the upstream documentation adds countermeasures for major int
 websites such as YouTube on top of the Standard rules. User-added list URLs
 are downloaded from the URL the user supplies.
 
+## Bundled scriptlet and redirect resources
+
+MuteAd embeds a filtered offline subset of `data/brave/brave-resources.json` from
+[brave/adblock-rust](https://github.com/brave/adblock-rust) at
+`crates/mutead-filter-core/resources/mutead-resources.json`. It provides the uBlock
+Origin-compatible scriptlet (`##+js(...)`: `set-constant`, `json-prune`, `remove-node-text`,
+`abort-current-inline-script`, `abort-on-property-read`, `json-prune-fetch-response`,
+`trusted-replace-xhr-response`, `trusted-replace-fetch-response`, etc.) and `$redirect` noop
+resources (empty JS/CSS, 1x1 GIF) used offline. The upstream `brave/adblock-rust` repository is
+licensed under **MPL-2.0**; a copy of that license is included at
+`crates/mutead-filter-core/resources/LICENSE-MPL-2.0.txt` and applies to that resource data
+file. No GPL-licensed uBlock Origin source files are copied into this repository. The bundled
+file also ships in source packages only as data; it is compiled into the Rust static library.
+
 ## Minimal offline fallback rules
 
 `crates/mutead-filter-core/src/scripts.rs` contains a small, self-authored fallback rule

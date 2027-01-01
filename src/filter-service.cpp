@@ -304,6 +304,7 @@ void FilterService::LoadSettingsLocked()
 	obs_data_set_default_bool(data, "popup_block", true);
 	obs_data_set_default_bool(data, "cosmetic", true);
 	obs_data_set_default_string(data, "last_update", "");
+	obs_data_set_default_bool(data, "last_update_failed", false);
 	obs_data_set_default_string(data, "custom_urls", "");
 	obs_data_set_default_string(data, "custom_rules", "");
 	obs_data_set_default_string(data, "whitelist", "");
@@ -316,6 +317,7 @@ void FilterService::LoadSettingsLocked()
 	raw.popup_block = obs_data_get_bool(data, "popup_block");
 	raw.cosmetic = obs_data_get_bool(data, "cosmetic");
 	raw.last_update = obs_data_get_string(data, "last_update");
+	raw.last_update_failed = obs_data_get_bool(data, "last_update_failed");
 	raw.custom_urls = SplitLines(obs_data_get_string(data, "custom_urls"));
 	raw.custom_rules = SplitLines(obs_data_get_string(data, "custom_rules"));
 	raw.whitelist = SplitLines(obs_data_get_string(data, "whitelist"));
@@ -338,6 +340,7 @@ void FilterService::SaveSettingsLocked() const
 	obs_data_set_bool(data, "popup_block", settings_.popup_block);
 	obs_data_set_bool(data, "cosmetic", settings_.cosmetic);
 	obs_data_set_string(data, "last_update", settings_.last_update.c_str());
+	obs_data_set_bool(data, "last_update_failed", settings_.last_update_failed);
 	obs_data_set_string(data, "custom_urls", JoinLines(settings_.custom_urls).c_str());
 	obs_data_set_string(data, "custom_rules", JoinLines(settings_.custom_rules).c_str());
 	obs_data_set_string(data, "whitelist", JoinLines(settings_.whitelist).c_str());
@@ -378,7 +381,9 @@ GlobalFilterSettings FilterService::Sanitize(const GlobalFilterSettings &raw) co
 	std::vector<std::string> wl;
 	std::set<std::string> seen;
 	for (const auto &item : raw.whitelist) {
-		std::string entry = TrimCopy(item);
+		// Accept full URLs pasted by the user (https://www.youtube.com/watch?v=...) and
+		// store only the normalized domain (youtube.com).
+		const std::string entry = NormalizeDomainEntry(item);
 		if (entry.empty() || entry.size() > 253)
 			continue;
 		if (seen.insert(entry).second)
@@ -546,15 +551,31 @@ void FilterService::SaveEngineCache(const std::string &key) const
 	    static_cast<long long>(elapsed_ms), bytes.size());
 }
 
+std::string FilterService::StatsFilePath() const
+{
+	const std::string dir = ConfigDir();
+	if (dir.empty())
+		return {};
+	return dir + "\\filter-stats.json";
+}
+
 void FilterService::Start()
 {
-	std::vector<std::string> keys_to_load;
 	{
 		std::lock_guard<std::mutex> lock(settings_m_);
 		if (started_)
 			return;
 		started_ = true;
 		LoadSettingsLocked();
+	}
+	// Restore the lightweight statistics JSON (ignore missing/corrupt files).
+	{
+		const std::string stats_path = StatsFilePath();
+		std::string stats_json;
+		const std::string today = NowDateString();
+		if (!stats_path.empty())
+			ReadTextFile(Utf8ToWide(stats_path), stats_json, 64 * 1024);
+		ffi_.RestoreBlockStats(stats_json, today);
 	}
 	builtins_ = LoadBuiltinLists();
 	if (builtins_.empty()) {
@@ -621,6 +642,7 @@ void FilterService::Shutdown()
 	wake_cv_.notify_all();
 	if (worker_.joinable())
 		worker_.join();
+	SaveBlockStats();
 }
 
 GlobalFilterSettings FilterService::Settings() const
@@ -637,12 +659,62 @@ std::string FilterService::LastUpdateText() const
 	return settings_.last_update;
 }
 
+std::string FilterService::LastUpdateSummary() const
+{
+	std::lock_guard<std::mutex> lock(settings_m_);
+	if (settings_.last_update_failed)
+		return obs_module_text("Filter.UpdateFailed");
+	if (settings_.last_update.empty())
+		return obs_module_text("Filter.LastUpdateNever");
+	return std::string(obs_module_text("Filter.LastUpdatePrefix")) + " " + settings_.last_update;
+}
+
+void FilterService::RecordBlockedRequest(const std::string &url)
+{
+	if (url.empty())
+		return;
+	std::lock_guard<std::mutex> lock(engine_m_);
+	ffi_.RecordBlocked(url, NowDateString());
+}
+
+std::string FilterService::BlockStatsJson() const
+{
+	std::lock_guard<std::mutex> lock(engine_m_);
+	return ffi_.BlockStatsJson();
+}
+
+void FilterService::ClearBlockStats()
+{
+	{
+		std::lock_guard<std::mutex> lock(engine_m_);
+		ffi_.ClearBlockStats(NowDateString());
+	}
+	SaveBlockStats();
+}
+
+void FilterService::SaveBlockStats() const
+{
+	const std::string path = StatsFilePath();
+	if (path.empty())
+		return;
+	if (!EnsureConfigDirectory())
+		return;
+	std::string json;
+	{
+		std::lock_guard<std::mutex> lock(engine_m_);
+		json = ffi_.BlockStatsJson();
+	}
+	if (!WriteTextFile(Utf8ToWide(path), json))
+		Log(LOG_WARNING, "MuteAd: 차단 통계 파일을 저장하지 못했습니다: %s", path.c_str());
+}
+
 void FilterService::ApplySettings(const GlobalFilterSettings &raw)
 {
 	GlobalFilterSettings sanitized = Sanitize(raw);
 	{
 		std::lock_guard<std::mutex> lock(settings_m_);
 		sanitized.last_update = settings_.last_update;
+		sanitized.last_update_failed = settings_.last_update_failed;
 		settings_ = sanitized;
 		SaveSettingsLocked();
 	}
@@ -856,6 +928,13 @@ void FilterService::RefreshNow(bool force)
 		++refreshed;
 	}
 
+	if (failed > 0) {
+		std::lock_guard<std::mutex> lock(settings_m_);
+		if (!settings_.last_update_failed) {
+			settings_.last_update_failed = true;
+			SaveSettingsLocked();
+		}
+	}
 	if (refreshed > 0) {
 		bool rebuilt = false;
 		std::string cache_key;
@@ -881,6 +960,7 @@ void FilterService::RefreshNow(bool force)
 		{
 			std::lock_guard<std::mutex> lock2(settings_m_);
 			settings_.last_update = stamp;
+			settings_.last_update_failed = failed > 0;
 			SaveSettingsLocked();
 		}
 	}

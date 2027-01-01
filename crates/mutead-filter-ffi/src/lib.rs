@@ -14,9 +14,10 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
-use mutead_filter_core::{FilterConfig, SharedEngine, BUILTIN_LISTS};
+use mutead_filter_core::whitelist::normalize_domain_entry;
+use mutead_filter_core::{BlockedStats, FilterConfig, SharedEngine, BUILTIN_LISTS};
 use serde::Serialize;
 
 use mutead_filter_core::scripts::REALTIME_HOOK_JS;
@@ -469,6 +470,60 @@ pub extern "C" fn mutead_engine_check_request(
     }
 }
 
+/// Evaluates a network request and also reports an optional `$redirect=` body. When the
+/// request is blocked by a redirect rule, `*redirect_out` receives an owned C string (a
+/// `data:<mime>;base64,...` URL) that must be freed with [`mutead_string_free`]; otherwise it
+/// is set to null.
+///
+/// # Safety
+/// `engine` must be a live handle; string arguments must be null or valid NUL-terminated UTF-8;
+/// `redirect_out` must be a valid writable pointer.
+#[no_mangle]
+pub extern "C" fn mutead_engine_check_request_ex(
+    engine: *mut MuteAdEngine,
+    url: *const c_char,
+    source_url: *const c_char,
+    resource_type: *const c_char,
+    method: *const c_char,
+    redirect_out: *mut *mut c_char,
+) -> MuteAdMatch {
+    match catch_unwind(AssertUnwindSafe(|| {
+        if !redirect_out.is_null() {
+            // SAFETY: validated by caller contract.
+            unsafe {
+                *redirect_out = std::ptr::null_mut();
+            }
+        }
+        if !engine_valid(engine) {
+            return MuteAdMatch::default();
+        }
+        // SAFETY: validated by caller contract; null arguments become empty strings.
+        let url = unsafe { cstr_arg(url) }.unwrap_or("");
+        let source_url = unsafe { cstr_arg(source_url) }.unwrap_or("");
+        let resource_type = unsafe { cstr_arg(resource_type) }.unwrap_or("other");
+        let method = unsafe { cstr_arg(method) }.unwrap_or("GET");
+        if url.is_empty() {
+            return MuteAdMatch::default();
+        }
+        let outcome = shared().check_request(url, source_url, resource_type, method);
+        if !redirect_out.is_null() {
+            if let Some(redirect) = outcome.redirect.as_deref() {
+                // SAFETY: validated above.
+                unsafe {
+                    *redirect_out = owned_string(Some(redirect.to_string()));
+                }
+            }
+        }
+        MuteAdMatch {
+            blocked: i32::from(outcome.blocked),
+            important: i32::from(outcome.important),
+        }
+    })) {
+        Ok(result) => result,
+        Err(_) => MuteAdMatch::default(),
+    }
+}
+
 /// Popup blocking decision (`NewWindowRequested`). Returns 1 when the popup should be blocked.
 ///
 /// # Safety
@@ -578,6 +633,47 @@ pub extern "C" fn mutead_engine_cosmetic_script(
     })
 }
 
+/// Returns the scriptlet (`##+js(...)`) injection script for `url`, or an empty string when
+/// disabled, whitelisted, or no scriptlet matches. Free with [`mutead_string_free`].
+///
+/// # Safety
+/// `engine` must be a live handle and `url` null or a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub extern "C" fn mutead_engine_injected_script(
+    engine: *mut MuteAdEngine,
+    url: *const c_char,
+) -> *mut c_char {
+    run_string(|| {
+        if !engine_valid(engine) {
+            return None;
+        }
+        // SAFETY: validated by caller contract.
+        let url = unsafe { cstr_arg(url) }.unwrap_or("");
+        if url.is_empty() {
+            return None;
+        }
+        shared().injected_script(url)
+    })
+}
+
+/// Normalizes a user supplied whitelist entry or full URL (e.g.
+/// `https://www.youtube.com/watch?v=...`) to a bare domain (`youtube.com`). Returns an empty
+/// string when invalid. Free with [`mutead_string_free`].
+///
+/// # Safety
+/// `input` must be null or a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub extern "C" fn mutead_normalize_domain(input: *const c_char) -> *mut c_char {
+    run_string(|| {
+        // SAFETY: validated by caller contract.
+        let raw = unsafe { cstr_arg(input) }.unwrap_or("");
+        if raw.is_empty() {
+            return None;
+        }
+        normalize_domain_entry(raw)
+    })
+}
+
 #[derive(Serialize)]
 struct BuiltinListDto {
     key: &'static str,
@@ -613,6 +709,74 @@ pub extern "C" fn mutead_builtin_lists_json() -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn mutead_realtime_hook_script() -> *mut c_char {
     run_string(|| Some(REALTIME_HOOK_JS.to_string()))
+}
+
+fn stats_state() -> &'static Mutex<BlockedStats> {
+    static STATS: OnceLock<Mutex<BlockedStats>> = OnceLock::new();
+    STATS.get_or_init(|| Mutex::new(BlockedStats::default()))
+}
+
+/// Records one blocked/redirected request URL for the local date `today` (`YYYY-MM-DD`).
+///
+/// # Safety
+/// `url` and `today` must be null or valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub extern "C" fn mutead_stats_record(url: *const c_char, today: *const c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: validated by caller contract.
+        let url = unsafe { cstr_arg(url) }.unwrap_or("");
+        let today = unsafe { cstr_arg(today) }.unwrap_or("");
+        if url.is_empty() || today.is_empty() {
+            return;
+        }
+        if let Ok(mut stats) = stats_state().lock() {
+            stats.record(url, today);
+        }
+    }));
+}
+
+/// Clears the blocked-request statistics for the local date `today`.
+///
+/// # Safety
+/// `today` must be null or a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub extern "C" fn mutead_stats_clear(today: *const c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: validated by caller contract.
+        let today = unsafe { cstr_arg(today) }.unwrap_or("");
+        if let Ok(mut stats) = stats_state().lock() {
+            stats.clear(today);
+        }
+    }));
+}
+
+/// Returns the stats snapshot as JSON: `{total,today,date,top:[[domain,count],...]}`.
+/// Free with [`mutead_string_free`].
+#[no_mangle]
+pub extern "C" fn mutead_stats_json() -> *mut c_char {
+    run_string(|| {
+        stats_state()
+            .lock()
+            .ok()
+            .map(|stats| stats.to_json())
+            .or_else(|| Some(BlockedStats::default().to_json()))
+    })
+}
+
+/// Restores a stats JSON snapshot saved earlier (rolls `today` over when the date differs).
+///
+/// # Safety
+/// `json` and `today` must be null or valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub extern "C" fn mutead_stats_restore_json(json: *const c_char, today: *const c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: validated by caller contract.
+        let json = unsafe { cstr_arg(json) }.unwrap_or("");
+        let today = unsafe { cstr_arg(today) }.unwrap_or("");
+        if let Ok(mut stats) = stats_state().lock() {
+            *stats = BlockedStats::from_json(json, today);
+        }
+    }));
 }
 
 #[cfg(test)]
@@ -769,6 +933,88 @@ mod tests {
         let (code, message) = take_status(st);
         assert_eq!(code, 0);
         assert_eq!(message, "removed");
+
+        mutead_engine_destroy(engine);
+    }
+
+    #[test]
+    fn scriptlet_redirect_stats_and_domain_normalization_ffi() {
+        let _guard = GLOBAL_ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let engine = mutead_engine_create();
+        let config = cstr(r#"{"block_ads":true,"variant":"unified","easylist":true,"easyprivacy":false,"badware":false,"custom_urls":[],"custom_rules":[],"whitelist":["whitelisted.example"],"popup_block":true,"cosmetic":true}"#);
+        let (code, _) = take_status(mutead_engine_configure(engine, config.as_ptr()));
+        assert_eq!(code, 0);
+        let key = cstr("easylist");
+        let list = cstr(
+            "example.com##+js(set-constant, adFlag, true)\n||ads.example.test^$script,redirect=noop.js\n||frame-ads.example.test^$subdocument\n",
+        );
+        let (code, _) = take_status(mutead_engine_set_list_text(engine, key.as_ptr(), list.as_ptr()));
+        assert_eq!(code, 0);
+        let (code, _) = take_status(mutead_engine_rebuild(engine));
+        assert_eq!(code, 0);
+
+        let page = cstr("https://www.example.com/watch?v=1");
+        let injected = take_string(mutead_engine_injected_script(engine, page.as_ptr()));
+        assert!(injected.contains("setConstant") || injected.contains("set-constant"));
+        let wl = cstr("https://sub.whitelisted.example/page");
+        assert!(take_string(mutead_engine_injected_script(engine, wl.as_ptr())).is_empty());
+
+        let ad_url = cstr("https://ads.example.test/ad.js");
+        let script = cstr("script");
+        let method = cstr("GET");
+        let mut redirect: *mut c_char = std::ptr::null_mut();
+        let hit = mutead_engine_check_request_ex(
+            engine,
+            ad_url.as_ptr(),
+            page.as_ptr(),
+            script.as_ptr(),
+            method.as_ptr(),
+            &mut redirect,
+        );
+        assert_eq!(hit.blocked, 1);
+        assert!(!redirect.is_null());
+        let redirect_text = take_string(redirect);
+        assert!(redirect_text.starts_with("data:application/javascript;base64,"));
+
+        let frame_url = cstr("https://frame-ads.example.test/slot.html");
+        let sub_frame = cstr("sub_frame");
+        let mut no_redirect: *mut c_char = std::ptr::null_mut();
+        let hit = mutead_engine_check_request_ex(
+            engine,
+            frame_url.as_ptr(),
+            page.as_ptr(),
+            sub_frame.as_ptr(),
+            method.as_ptr(),
+            &mut no_redirect,
+        );
+        assert_eq!(hit.blocked, 1);
+        assert!(no_redirect.is_null());
+
+        let raw_domain = cstr("https://www.youtube.com/watch?v=abc");
+        let normalized = take_string(mutead_normalize_domain(raw_domain.as_ptr()));
+        assert_eq!(normalized, "youtube.com");
+        let invalid_domain = cstr("not a domain");
+        assert!(take_string(mutead_normalize_domain(invalid_domain.as_ptr())).is_empty());
+
+        let today = cstr("2027-01-01");
+        mutead_stats_restore_json(std::ptr::null(), today.as_ptr());
+        mutead_stats_clear(today.as_ptr());
+        let ad1 = cstr("https://ads.example.test/a.js");
+        let ad2 = cstr("https://www.doubleclick.net/x");
+        for _ in 0..3 {
+            mutead_stats_record(ad1.as_ptr(), today.as_ptr());
+        }
+        mutead_stats_record(ad2.as_ptr(), today.as_ptr());
+        let stats_json = take_string(mutead_stats_json());
+        let stats: serde_json::Value = serde_json::from_str(&stats_json).unwrap();
+        assert_eq!(stats["total"], 4);
+        assert_eq!(stats["today"], 4);
+        assert_eq!(stats["top"][0][0], "example.test");
+        assert_eq!(stats["top"][0][1], 3);
+        assert_eq!(stats["top"][1][0], "doubleclick.net");
+        mutead_stats_clear(today.as_ptr());
+        let cleared: serde_json::Value = serde_json::from_str(&take_string(mutead_stats_json())).unwrap();
+        assert_eq!(cleared["total"], 0);
 
         mutead_engine_destroy(engine);
     }

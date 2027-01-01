@@ -83,6 +83,13 @@ pub fn normalize_domain_entry(raw: &str) -> Option<String> {
         }
     }
     entry = entry.trim_end_matches('.').to_string();
+    // Pasting a full URL such as https://www.youtube.com/watch?v=... should store the
+    // bare registrable-looking domain `youtube.com` (subdomain matching already covers www).
+    if let Some(rest) = entry.strip_prefix("www.") {
+        if !rest.is_empty() {
+            entry = rest.to_string();
+        }
+    }
     if entry.is_empty() || entry.len() > 253 {
         return None;
     }

@@ -3,17 +3,18 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
+use adblock::resources::Resource;
 use adblock::Engine;
 use arc_swap::ArcSwap;
 use serde::Serialize;
 
 use crate::config::{FilterConfig, MAX_LIST_KEY_LEN, MAX_LIST_TEXT_BYTES};
 use crate::lists::{build_custom_rules_block, selected_builtin_keys, variant_list};
-use crate::scripts::{build_cosmetic_script, FALLBACK_RULES};
+use crate::scripts::{build_cosmetic_script, build_injected_script, FALLBACK_RULES};
 use crate::whitelist::{host_slice_from_url, is_host_whitelisted, is_url_whitelisted};
 
 /// Core error type.
@@ -43,12 +44,15 @@ impl fmt::Display for CoreError {
 impl std::error::Error for CoreError {}
 
 /// Result of a single network request evaluation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MatchOutcome {
     /// Request should be blocked.
     pub blocked: bool,
     /// An `important` rule matched (exceptions do not apply).
     pub important: bool,
+    /// When set, the request should be answered with this `data:` URL body (from a
+    /// `$redirect=` / `$redirect-rule` resource such as `noop.js`) instead of a 403.
+    pub redirect: Option<String>,
 }
 
 /// Immutable snapshot containing the compiled engine and its configuration.
@@ -76,8 +80,28 @@ impl EngineBundle {
     }
 }
 
-const ENGINE_CACHE_FORMAT: &str = "mutead-engine-cache-v1";
+const ENGINE_CACHE_FORMAT: &str = "mutead-engine-cache-v2";
 const MAX_COSMETIC_CACHE_ENTRIES: usize = 128;
+const MAX_SCRIPTLET_CACHE_ENTRIES: usize = 128;
+
+/// uBlock Origin / adblock-rust compatible scriptlet and `$redirect` resources bundled
+/// offline (subset of brave/adblock-rust `data/brave/brave-resources.json`, MPL-2.0).
+const BUNDLED_RESOURCES_JSON: &str = include_str!("../resources/mutead-resources.json");
+
+fn bundled_resources() -> &'static [Resource] {
+    static RESOURCES: OnceLock<Vec<Resource>> = OnceLock::new();
+    RESOURCES.get_or_init(|| serde_json::from_str(BUNDLED_RESOURCES_JSON).unwrap_or_default())
+}
+
+/// Number of bundled scriptlet/redirect resources available to the engine.
+pub fn bundled_resource_count() -> usize {
+    bundled_resources().len()
+}
+
+fn with_resources(mut engine: Engine) -> Engine {
+    engine.use_resources(bundled_resources().iter().cloned());
+    engine
+}
 
 /// Computes the list keys that are actually compiled into a snapshot.
 fn active_lists_for(config: &FilterConfig, texts: &BTreeMap<String, String>) -> Vec<String> {
@@ -131,7 +155,7 @@ fn build_engine(config: &FilterConfig, texts: &BTreeMap<String, String>) -> (Eng
         active.push("mutead-fallback".to_string());
     }
 
-    let engine = Engine::new_with_filter_set(set);
+    let engine = with_resources(Engine::new_with_filter_set(set));
     (engine, active)
 }
 
@@ -177,6 +201,11 @@ struct CosmeticCache {
     entries: HashMap<String, Option<String>>,
 }
 
+struct ScriptletCache {
+    generation: u64,
+    entries: HashMap<String, Option<String>>,
+}
+
 /// Normalized cosmetic cache key: lower-case host + path with query/fragment removed.
 /// Path-specific cosmetic exceptions/rules must never leak between different paths.
 pub(crate) fn cosmetic_cache_key(url: &str) -> Option<String> {
@@ -213,6 +242,7 @@ pub struct SharedEngine {
     rebuild_lock: Mutex<()>,
     generation: AtomicU64,
     cosmetic_cache: Mutex<CosmeticCache>,
+    scriptlet_cache: Mutex<ScriptletCache>,
 }
 
 impl Default for SharedEngine {
@@ -241,6 +271,10 @@ impl SharedEngine {
             rebuild_lock: Mutex::new(()),
             generation: AtomicU64::new(0),
             cosmetic_cache: Mutex::new(CosmeticCache {
+                generation: 0,
+                entries: HashMap::new(),
+            }),
+            scriptlet_cache: Mutex::new(ScriptletCache {
                 generation: 0,
                 entries: HashMap::new(),
             }),
@@ -342,6 +376,7 @@ impl SharedEngine {
         if engine.deserialize(bytes).is_err() {
             return Ok(false);
         }
+        engine.use_resources(bundled_resources().iter().cloned());
         let active_lists = active_lists_for(&config, &texts);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let bundle = EngineBundle {
@@ -376,8 +411,10 @@ impl SharedEngine {
             if is_url_whitelisted(source_url, &config.whitelist) {
                 return MatchOutcome::default();
             }
-            if resource_type.eq_ignore_ascii_case("document")
-                && is_url_whitelisted(url, &config.whitelist)
+            if matches!(
+                resource_type.to_ascii_lowercase().as_str(),
+                "document" | "main_frame" | "sub_frame" | "subdocument"
+            ) && is_url_whitelisted(url, &config.whitelist)
             {
                 return MatchOutcome::default();
             }
@@ -398,9 +435,12 @@ impl SharedEngine {
             Err(_) => return MatchOutcome::default(),
         };
         let result = bundle.engine.check_network_request(&request);
+        let blocked = result.should_block();
+        let redirect = if blocked { result.redirect } else { None };
         MatchOutcome {
-            blocked: result.should_block(),
+            blocked,
             important: result.important,
+            redirect,
         }
     }
 
@@ -513,6 +553,53 @@ impl SharedEngine {
                 cache.entries.clear();
             }
             cache.entries.insert(cache_key, script.clone());
+        }
+        script
+    }
+
+    /// Builds the scriptlet (`##+js(...)`) injection script for `url`, or `None` when
+    /// disabled, whitelisted, or no scriptlet matches. Results are cached per URL and
+    /// snapshot generation.
+    pub fn injected_script(&self, url: &str) -> Option<String> {
+        let bundle = self.snapshot();
+        let config = &bundle.config;
+        if !config.block_ads {
+            return None;
+        }
+        if is_url_whitelisted(url, &config.whitelist) {
+            return None;
+        }
+        let cache_key = url.trim();
+        if cache_key.is_empty() {
+            return None;
+        }
+        {
+            if let Ok(mut cache) = self.scriptlet_cache.lock() {
+                if cache.generation != bundle.generation {
+                    cache.entries.clear();
+                    cache.generation = bundle.generation;
+                }
+                if let Some(cached) = cache.entries.get(cache_key) {
+                    return cached.clone();
+                }
+            }
+        }
+        let resources = bundle.engine.url_cosmetic_resources(url);
+        let raw = resources.injected_script.trim();
+        let script = if raw.is_empty() {
+            None
+        } else {
+            Some(build_injected_script(raw))
+        };
+        if let Ok(mut cache) = self.scriptlet_cache.lock() {
+            if cache.generation != bundle.generation {
+                cache.entries.clear();
+                cache.generation = bundle.generation;
+            }
+            if cache.entries.len() >= MAX_SCRIPTLET_CACHE_ENTRIES {
+                cache.entries.clear();
+            }
+            cache.entries.insert(cache_key.to_string(), script.clone());
         }
         script
     }

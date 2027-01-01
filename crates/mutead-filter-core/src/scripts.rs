@@ -108,6 +108,14 @@ pub const REALTIME_HOOK_JS: &str = r#"(function () {
   post();
 })();"#;
 
+/// Wraps the scriptlet code produced by `adblock-rust` in an isolated function scope so
+/// helper function names (e.g. `safeSelf`) never collide with page globals, while keeping
+/// all `##+js(...)` invocations able to call their dependency functions.
+pub fn build_injected_script(raw_scriptlet: &str) -> String {
+    let body = raw_scriptlet.trim();
+    format!("(function(){{\n'use strict';\n{body}\n}})();")
+}
+
 /// Builds the minimal cosmetic CSS `<style>` injection script for one page.
 ///
 /// The CSS string is JSON-encoded so that no page content can break the script.
