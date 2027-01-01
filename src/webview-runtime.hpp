@@ -175,8 +175,9 @@ public:
 	void ToggleInteractWindow(uint64_t session_id);
 
 	// Clears all WebView2 browsing data (logins/cookies/cache) for active sessions via
-	// ICoreWebView2Profile2::ClearBrowsingDataAll. Returns NoActiveSource without touching
-	// any files when no WebView2 source is active. Never touches filter settings/cache.
+	// ICoreWebView2Profile2::ClearBrowsingDataAll, or removes the unlocked
+	// %LOCALAPPDATA%\MuteAd\WebView2 folder when no WebView2 source is active. Never
+	// touches filter settings/cache.
 	void ClearBrowsingData(std::function<void(BrowsingDataClearResult result)> callback);
 
 private:

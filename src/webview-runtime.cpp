@@ -80,6 +80,65 @@ constexpr wchar_t kBrowserArguments[] =
 	L"--disable-client-side-phishing-detection --disable-component-extensions-with-background-pages "
 	L"--no-pings --disable-background-mode";
 
+bool DeleteDirectoryTree(const std::wstring &path)
+{
+	DWORD attrs = GetFileAttributesW(path.c_str());
+	if (attrs == INVALID_FILE_ATTRIBUTES)
+		return true;
+	if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+		SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+		return DeleteFileW(path.c_str()) != 0 || GetLastError() == ERROR_FILE_NOT_FOUND;
+	}
+	std::wstring pattern = path + L"\\*";
+	WIN32_FIND_DATAW entry{};
+	HANDLE find = FindFirstFileW(pattern.c_str(), &entry);
+	if (find == INVALID_HANDLE_VALUE) {
+		const DWORD error = GetLastError();
+		if (error == ERROR_FILE_NOT_FOUND)
+			return RemoveDirectoryW(path.c_str()) != 0 || GetLastError() == ERROR_PATH_NOT_FOUND;
+		return false;
+	}
+	bool ok = true;
+	do {
+		if (wcscmp(entry.cFileName, L".") == 0 || wcscmp(entry.cFileName, L"..") == 0)
+			continue;
+		const std::wstring child = path + L"\\" + entry.cFileName;
+		if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			if (!DeleteDirectoryTree(child))
+				ok = false;
+		} else {
+			SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+			if (!DeleteFileW(child.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
+				ok = false;
+		}
+	} while (FindNextFileW(find, &entry));
+	FindClose(find);
+	if (!ok)
+		return false;
+	return RemoveDirectoryW(path.c_str()) != 0 || GetLastError() == ERROR_PATH_NOT_FOUND;
+}
+
+bool DeleteWebView2UserDataFolders()
+{
+	bool ok = DeleteDirectoryTree(LocalAppDataMuteAd(L"WebView2"));
+	const std::wstring parent = LocalAppDataMuteAd(L"");
+	if (!parent.empty()) {
+		WIN32_FIND_DATAW entry{};
+		HANDLE find = FindFirstFileW((parent + L"\\WebView2-isolated-*").c_str(), &entry);
+		if (find != INVALID_HANDLE_VALUE) {
+			do {
+				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+					const std::wstring child = parent + L"\\" + entry.cFileName;
+					if (!DeleteDirectoryTree(child))
+						ok = false;
+				}
+			} while (FindNextFileW(find, &entry));
+			FindClose(find);
+		}
+	}
+	return ok;
+}
+
 bool StartsWithNoCase(const std::string &text, const char *prefix)
 {
 	const size_t length = strlen(prefix);
@@ -3521,8 +3580,14 @@ void WebViewRuntime::Impl::ClearBrowsingDataUI(std::function<void(BrowsingDataCl
 		profiles.push_back(profile2);
 	}
 	if (active_sessions == 0) {
-		if (callback)
-			callback(BrowsingDataClearResult::NoActiveSource);
+		auto completion = std::make_shared<std::function<void(BrowsingDataClearResult)>>(std::move(callback));
+		std::thread([completion] {
+			const bool ok = DeleteWebView2UserDataFolders();
+			if (completion && *completion) {
+				(*completion)(ok ? BrowsingDataClearResult::Cleared
+						 : BrowsingDataClearResult::Failed);
+			}
+		}).detach();
 		return;
 	}
 	if (profiles.empty()) {
@@ -4098,13 +4163,25 @@ void WebViewRuntime::ClearBrowsingData(std::function<void(BrowsingDataClearResul
 {
 	auto completion = std::make_shared<std::function<void(BrowsingDataClearResult)>>(std::move(callback));
 	if (!Available()) {
-		if (completion && *completion)
-			(*completion)(BrowsingDataClearResult::NoActiveSource);
+		std::thread([completion] {
+			const bool ok = DeleteWebView2UserDataFolders();
+			if (completion && *completion) {
+				(*completion)(ok ? BrowsingDataClearResult::Cleared
+						 : BrowsingDataClearResult::Failed);
+			}
+		}).detach();
 		return;
 	}
 	const bool posted = impl_->PostTask([this, completion] { impl_->ClearBrowsingDataUI(*completion); });
-	if (!posted && completion && *completion)
-		(*completion)(BrowsingDataClearResult::NoActiveSource);
+	if (!posted) {
+		std::thread([completion] {
+			const bool ok = DeleteWebView2UserDataFolders();
+			if (completion && *completion) {
+				(*completion)(ok ? BrowsingDataClearResult::Cleared
+						 : BrowsingDataClearResult::Failed);
+			}
+		}).detach();
+	}
 }
 
 } // namespace mutead
