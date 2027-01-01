@@ -305,7 +305,7 @@ Yes! It uses standard **Direct3D 11 + WGC** with no vendor-specific code (NVIDIA
 
 | Metric | Before | After | Notes |
 | --- | --- | --- | --- |
-| Filter startup | **80.1 ms** (`.txt` parse) | **6.1 ms** (binary cache) | **~13× faster** *(Linux x86_64 release, 3 default lists ~150,366 lines, median of 5)* |
+| Filter startup | **80.1 ms** (`.txt` parse) | **6.1 ms** (Linux) · **9 ms** (Windows) | **~13× faster** *(Linux x86_64 release median / real Windows OBS 33.0.3 log: `7,140,368 bytes` cache restore in `9 ms`)* |
 | Rust unit tests | 20 / 20 | **All passing** | `cargo test --workspace --locked` *(Windows x64 CI)* |
 
 > Check the [Releases page](https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest) for the latest installer and `mutead.dll` file sizes.
