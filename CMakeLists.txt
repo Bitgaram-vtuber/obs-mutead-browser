@@ -1,7 +1,21 @@
 # SPDX-License-Identifier: BlueOak-1.0.0 OR GPL-2.0-or-later
 cmake_minimum_required(VERSION 3.28)
 
-project(mutead VERSION 1.2.0 LANGUAGES CXX)
+project(mutead VERSION 1.2.3 LANGUAGES CXX)
+
+# Plugin version compiled into the DLL (Settings header, update check, User-Agent).
+# CI passes -DMUTEAD_PLUGIN_VERSION=<resolved version> so the DLL and the installer built
+# in the same run always share one version. When empty, the project() version above is used.
+set(MUTEAD_PLUGIN_VERSION "" CACHE STRING "Override MuteAd plugin version (defaults to PROJECT_VERSION)")
+string(STRIP "${MUTEAD_PLUGIN_VERSION}" MUTEAD_EFFECTIVE_VERSION)
+if(MUTEAD_EFFECTIVE_VERSION STREQUAL "")
+	set(MUTEAD_EFFECTIVE_VERSION "${PROJECT_VERSION}")
+endif()
+# Strip a leading v/V so "v1.2.3" and "1.2.3" produce the same MUTEAD_VERSION string.
+string(REGEX REPLACE "^[vV]" "" MUTEAD_EFFECTIVE_VERSION "${MUTEAD_EFFECTIVE_VERSION}")
+if(MUTEAD_EFFECTIVE_VERSION STREQUAL "")
+	message(FATAL_ERROR "MuteAd: MUTEAD_PLUGIN_VERSION did not contain a version")
+endif()
 
 if(NOT WIN32)
 	message(FATAL_ERROR "MuteAd is a Windows-only OBS Studio plugin.")
@@ -158,7 +172,7 @@ target_compile_definitions(mutead
 		_UNICODE
 		_WIN32_WINNT=0x0A00
 		WINVER=0x0A00
-		MUTEAD_VERSION="${PROJECT_VERSION}")
+		MUTEAD_VERSION="${MUTEAD_EFFECTIVE_VERSION}")
 
 target_compile_options(mutead PRIVATE
 	$<$<CXX_COMPILER_ID:MSVC>:/utf-8 /permissive- /Zc:__cplusplus /EHsc /W3 /MP>
@@ -219,3 +233,4 @@ install(
 
 message(STATUS "MuteAd: WebView2 SDK           = ${MUTEAD_WEBVIEW2_DIR}")
 message(STATUS "MuteAd: Cargo                  = ${CARGO_EXECUTABLE}")
+message(STATUS "MuteAd: plugin version         = ${MUTEAD_EFFECTIVE_VERSION}")

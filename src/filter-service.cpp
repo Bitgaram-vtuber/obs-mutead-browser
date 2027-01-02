@@ -15,7 +15,7 @@
 #include <winhttp.h>
 
 #ifndef MUTEAD_VERSION
-#define MUTEAD_VERSION "1.2.2"
+#define MUTEAD_VERSION "1.2.3"
 #endif
 
 namespace mutead {
