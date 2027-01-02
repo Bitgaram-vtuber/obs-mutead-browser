@@ -105,21 +105,21 @@ MuteAd **__TAG__** is ready. Thank you so much for stopping by and supporting th
 
 > **How to update:** Close OBS completely and run `MuteAd-windows-x64-setup.exe`. Your filters and settings stay safe and intact.
 
-### ✨ 새로 추가된 기능 / What's New
+### ✨ What's New
 
 Changes included in this release:
 
 __COMMITS_EN__
 
-### 🎨 화면 다듬기 / UI & Experience Improvements
+### 🎨 UI & Experience Improvements
 
 See the commit list above for the UI and experience refinements included in this release.
 
-### 🐛 고쳐진 불편한 점 / Bug Fixes
+### 🐛 Bug Fixes
 
 The fixes included in this release are listed in the commits above.
 
-### 📦 다운로드 안내 / Download guide
+### 📦 Download Guide
 
 - **MuteAd-windows-x64-setup.exe (recommended):** Run the installer to install or update the OBS plugin easily.
 - **MuteAd-windows-x64.zip (manual install):** Copy the `obs-studio/plugins/mutead/` folder directly into your OBS plugins path.
@@ -127,7 +127,7 @@ The fixes included in this release are listed in the commits above.
 
 > ⚠️ **Browser & Windows SmartScreen note:** After downloading in your browser, press `Ctrl + J` and open the file from the downloads list. If Windows SmartScreen warns you that it protected your PC, choose `More info → Run anyway` to continue.
 
-### 🔐 보안 확인 / Security scan
+### 🔐 Security Scan
 
 Scan results are not claimed here — verify the downloaded files yourself using their SHA-256 hashes.
 
@@ -276,7 +276,6 @@ __COMMITS__
             "https://hybrid-analysis.com/sample/$setupHash",
             "https://www.virustotal.com/gui/file/$zipHash",
             "SmartScreen",
-            "SemVer",
             "Dependabot",
             "MuteAd-windows-x64-setup.exe",
             "MuteAd-windows-x64.zip",
@@ -286,6 +285,9 @@ __COMMITS__
             if (-not $candidateBody.Contains($snippet)) {
                 throw "Vaaya release body is missing required content: $snippet"
             }
+        }
+        if ($candidateBody -notmatch '(?i)\b(semver|major\.minor\.patch|versioning)\b') {
+            throw "Vaaya release body is missing versioning guidance (SemVer / MAJOR.MINOR.PATCH / versioning)"
         }
         $title = $candidateTitle
         $body = $candidateBody

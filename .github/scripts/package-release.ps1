@@ -76,7 +76,7 @@ $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerIn
 
 $currentTag = $env:GITHUB_REF_NAME
 if ([string]::IsNullOrWhiteSpace($currentTag)) { throw "GITHUB_REF_NAME is not set" }
-$tags = @(& git for-each-ref --sort=-creatordate "--format=%(refname:short)" "refs/tags/v*" |
+$tags = @(& git for-each-ref --sort=-version:refname "--format=%(refname:short)" "refs/tags/v*" |
     ForEach-Object { $_.Trim() } |
     Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne $currentTag })
 $prevTag = ""
