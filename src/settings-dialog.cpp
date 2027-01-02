@@ -58,7 +58,6 @@
 #include <mutex>
 #include <set>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -295,88 +294,6 @@ protected:
 		painter.drawEllipse(QRectF(x, 3.0, knob, knob));
 	}
 };
-
-struct UpdateCheckState {
-	std::mutex mutex;
-	bool running = false;
-	bool done = false;
-	bool has_update = false;
-	std::string version;
-	std::string url;
-};
-
-std::mutex g_tools_menu_mutex;
-std::function<void(bool)> g_tools_menu_update_callback;
-
-void ReplaceAll(std::string &text, const std::string &needle, const std::string &value)
-{
-	if (needle.empty())
-		return;
-	size_t pos = 0;
-	while ((pos = text.find(needle, pos)) != std::string::npos) {
-		text.replace(pos, needle.size(), value);
-		pos += value.size();
-	}
-}
-
-std::string FormatUpdateLogNotice(const std::string &pattern, const std::string &new_version,
-				  const std::string &current_version, const std::string &url)
-{
-	std::string text = pattern;
-	ReplaceAll(text, "%1", new_version);
-	ReplaceAll(text, "%2", current_version);
-	ReplaceAll(text, "%3", url);
-	return text;
-}
-
-std::shared_ptr<UpdateCheckState> UpdateState()
-{
-	static auto state = std::make_shared<UpdateCheckState>();
-	return state;
-}
-
-bool ParseSemver(const std::string &text, int &major, int &minor, int &patch)
-{
-	std::string value = TrimCopy(text);
-	if (!value.empty() && (value[0] == 'v' || value[0] == 'V'))
-		value.erase(0, 1);
-	int numbers[3] = {0, 0, 0};
-	size_t pos = 0;
-	for (int part = 0; part < 3; ++part) {
-		if (pos >= value.size() || value[pos] < '0' || value[pos] > '9')
-			return false;
-		int number = 0;
-		while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') {
-			number = number * 10 + (value[pos] - '0');
-			if (number > 1000000)
-				return false;
-			++pos;
-		}
-		numbers[part] = number;
-		if (part < 2) {
-			if (pos >= value.size() || value[pos] != '.')
-				return false;
-			++pos;
-		}
-	}
-	major = numbers[0];
-	minor = numbers[1];
-	patch = numbers[2];
-	return true;
-}
-
-bool IsNewerVersion(const std::string &candidate, const std::string &current)
-{
-	int cmajor = 0, cminor = 0, cpatch = 0;
-	int nmajor = 0, nminor = 0, npatch = 0;
-	if (!ParseSemver(candidate, cmajor, cminor, cpatch) || !ParseSemver(current, nmajor, nminor, npatch))
-		return false;
-	if (cmajor != nmajor)
-		return cmajor > nmajor;
-	if (cminor != nminor)
-		return cminor > nminor;
-	return cpatch > npatch;
-}
 
 class ClearBrowserDataDialog : public QDialog {
 public:
@@ -859,8 +776,7 @@ public:
 
 		update_timer_ = new QTimer(this);
 		connect(update_timer_, &QTimer::timeout, this, [this] { PollUpdateCheck(); });
-		update_timer_->start(200);
-		StartUpdateCheck();
+		update_timer_->start(500);
 		PollUpdateCheck();
 	}
 
@@ -1001,98 +917,28 @@ private:
 		return host;
 	}
 
-	void StartUpdateCheck()
-	{
-		auto state = UpdateState();
-		{
-			std::lock_guard<std::mutex> lock(state->mutex);
-			if (state->running || state->done)
-				return;
-			state->running = true;
-		}
-		const std::string user_agent = std::string("MuteAd/") + MUTEAD_VERSION;
-		const std::string log_notice_pattern = obs_module_text("MuteAd.Update.LogNotice");
-		std::thread([state, user_agent, log_notice_pattern] {
-			std::string body;
-			const bool ok = FilterService::Instance().HttpGetSmall(
-				"https://api.github.com/repos/Bitgaram-vtuber/obs-mutead-browser/releases/latest",
-				user_agent, 3000, 512 * 1024, body);
-			bool has_update = false;
-			std::string version;
-			std::string html_url;
-			if (ok && !body.empty()) {
-				std::string tag_name;
-				if (ExtractJsonStringField(body, "tag_name", tag_name) &&
-				    ExtractJsonStringField(body, "html_url", html_url)) {
-					tag_name = TrimCopy(tag_name);
-					if (!tag_name.empty() && (tag_name[0] == 'v' || tag_name[0] == 'V'))
-						tag_name.erase(0, 1);
-					html_url = TrimCopy(html_url);
-					if (IsNewerVersion(tag_name, MUTEAD_VERSION) &&
-					    IsHttpOrHttpsUrl(html_url)) {
-						has_update = true;
-						version = tag_name;
-					}
-				}
-			}
-			{
-				std::lock_guard<std::mutex> lock(state->mutex);
-				state->running = false;
-				state->done = true;
-				state->has_update = has_update;
-				state->version = version;
-				state->url = html_url;
-			}
-			if (has_update) {
-				const std::string notice = FormatUpdateLogNotice(log_notice_pattern, version,
-										 MUTEAD_VERSION, html_url);
-				blog(LOG_INFO, "%s", notice.c_str());
-			} else if (!ok) {
-				blog(LOG_DEBUG, "[MuteAd] Update check skipped or failed (offline/rate-limited).");
-			} else {
-				blog(LOG_DEBUG, "[MuteAd] Update check: up to date (v%s).", MUTEAD_VERSION);
-			}
-		}).detach();
-	}
-
 	void PollUpdateCheck()
 	{
-		auto state = UpdateState();
-		bool done = false;
-		bool has_update = false;
-		std::string version;
-		std::string url;
-		{
-			std::lock_guard<std::mutex> lock(state->mutex);
-			done = state->done;
-			has_update = state->has_update;
-			version = state->version;
-			url = state->url;
-		}
-		if (!done)
+		const CachedUpdateInfo info = FilterService::Instance().GetCachedUpdateInfo();
+		if (!info.has_update || info.version.empty() || !IsHttpOrHttpsUrl(info.url)) {
+			if (update_banner_host_)
+				update_banner_host_->setVisible(false);
 			return;
-		if (update_timer_)
-			update_timer_->stop();
-		if (!has_update || version.empty() || !IsHttpOrHttpsUrl(url))
-			return;
-		{
-			std::function<void(bool)> callback;
-			{
-				std::lock_guard<std::mutex> lock(g_tools_menu_mutex);
-				callback = g_tools_menu_update_callback;
-			}
-			if (callback)
-				callback(true);
 		}
 		if (banner_dismissed_)
 			return;
-		update_title_->setText(
-			T("MuteAd.Update.Title", "MuteAd %1 is out!").arg(ToQString(version)));
-		update_subtitle_->setText(T(
+		const QString title =
+			T("MuteAd.Update.Title", "MuteAd %1 is out!").arg(ToQString(info.version));
+		const QString subtitle = T(
 			"MuteAd.Update.Subtitle",
-			"Close OBS and run the new installer (.exe) to keep all your settings and filters!"));
-		update_url_ = ToQString(url);
-		update_banner_host_->setVisible(true);
+			"Close OBS and run the new installer (.exe) to keep all your settings and filters!");
+		if (update_title_->text() != title)
+			update_title_->setText(title);
+		if (update_subtitle_->text() != subtitle)
+			update_subtitle_->setText(subtitle);
+		update_url_ = ToQString(info.url);
+		if (!update_banner_host_->isVisible())
+			update_banner_host_->setVisible(true);
 	}
 
 	QScrollArea *makeScroll(QWidget *parent, QWidget *&content, QVBoxLayout *&layout)
@@ -1342,6 +1188,39 @@ private:
 				section.first);
 			hint->setObjectName(QStringLiteral("mutedLabel"));
 			section.second->addWidget(hint);
+		}
+
+		// Updates & translations.
+		{
+			auto section = make_section("MuteAd.Settings.Advanced.UpdatesTitle", "Updates & translations");
+			auto *toggle_row = new QHBoxLayout();
+			toggle_row->setSpacing(10);
+			auto *toggle_label = new QLabel(
+				T("MuteAd.Settings.CheckUpdatesOnStartup",
+				  "Check for updates when OBS starts (once a day)"),
+				section.first);
+			check_updates_ = new ToggleSwitch(section.first);
+			toggle_row->addWidget(toggle_label, 1);
+			toggle_row->addWidget(check_updates_);
+			section.second->addLayout(toggle_row);
+			auto *button_row = new QHBoxLayout();
+			button_row->setSpacing(8);
+			open_translations_button_ = new QPushButton(
+				T("MuteAd.Settings.OpenTranslationsFolder", "Open translations folder"),
+				section.first);
+			open_translations_button_->setObjectName(QStringLiteral("secondaryButton"));
+			open_translations_button_->setCursor(Qt::PointingHandCursor);
+			button_row->addWidget(open_translations_button_);
+			button_row->addStretch(1);
+			section.second->addLayout(button_row);
+			connect(check_updates_, &QAbstractButton::toggled, this, [this](bool checked) {
+				if (loading_)
+					return;
+				working_settings_.check_updates_on_startup = checked;
+				FilterService::Instance().SetCheckForUpdatesOnStartup(checked);
+			});
+			connect(open_translations_button_, &QPushButton::clicked, this,
+				[this] { OpenTranslationsFolder(); });
 		}
 
 		// Browser login & cookies reset.
@@ -2228,6 +2107,7 @@ private:
 		crackle_->setChecked(working_settings_.crackle_enabled);
 		popup_->setChecked(working_settings_.popup_block);
 		cosmetic_->setChecked(working_settings_.cosmetic);
+		check_updates_->setChecked(working_settings_.check_updates_on_startup);
 		external_status_->clear();
 		external_status_->setVisible(false);
 		custom_rules_->setPlainText(ToQString(JoinLines(working_settings_.custom_rules)));
@@ -2258,6 +2138,7 @@ private:
 		next.crackle_enabled = crackle_->isChecked();
 		next.popup_block = popup_->isChecked();
 		next.cosmetic = cosmetic_->isChecked();
+		next.check_updates_on_startup = check_updates_->isChecked();
 		next.custom_rules = SplitNonEmptyLines(custom_rules_->toPlainText());
 		next.whitelist.clear();
 		std::set<std::string> seen;
@@ -2292,6 +2173,19 @@ private:
 		}
 		const std::wstring wide = Utf8ToWide(dir);
 		ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	}
+
+	void OpenTranslationsFolder()
+	{
+		char *locale_dir = obs_module_file("locale");
+		if (!locale_dir) {
+			save_status_->setText(T("MuteAd.Settings.FolderUnavailable", "Folder path is not available."));
+			save_status_->setVisible(true);
+			return;
+		}
+		const QString path = ToQString(locale_dir);
+		bfree(locale_dir);
+		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 	}
 
 	void ClearStats()
@@ -2427,6 +2321,8 @@ private:
 	QVBoxLayout *external_rows_layout_ = nullptr;
 	QPlainTextEdit *custom_rules_ = nullptr;
 	QPlainTextEdit *whitelist_ = nullptr;
+	ToggleSwitch *check_updates_ = nullptr;
+	QPushButton *open_translations_button_ = nullptr;
 	QPushButton *clear_browser_data_button_ = nullptr;
 	QLabel *stats_total_number_ = nullptr;
 	QLabel *stats_today_number_ = nullptr;
@@ -2451,12 +2347,6 @@ private:
 };
 
 } // namespace
-
-void SetToolsMenuUpdateHint(std::function<void(bool available)> callback)
-{
-	std::lock_guard<std::mutex> lock(g_tools_menu_mutex);
-	g_tools_menu_update_callback = std::move(callback);
-}
 
 void OpenSettingsDialog()
 {

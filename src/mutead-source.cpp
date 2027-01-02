@@ -52,6 +52,7 @@ constexpr const char *kKeyCurrentUrlInfo = "mutead_current_url";
 constexpr const char *kKeySaveCurrentUrl = "mutead_save_current_url";
 constexpr const char *kKeyRevertCurrentUrl = "mutead_revert_current_url";
 constexpr const char *kKeyInternalVolume = "internal_volume";
+constexpr const char *kKeyUpdateInfo = "mutead_update_info";
 
 // Coalesces live URL changes (SPA/navigation) into at most one pending OBS UI task that
 // refreshes the open Properties view. SourceDestroy clears `source` under the same mutex
@@ -268,6 +269,21 @@ void SetInfoDescriptions(obs_properties_t *props, MuteAdSource *data)
 		obs_property_set_description(info, StatsText(data).c_str());
 	if (obs_property_t *info = obs_properties_get(props, kKeyLastUpdateInfo))
 		obs_property_set_description(info, FilterService::Instance().LastUpdateSummary().c_str());
+	if (obs_property_t *info = obs_properties_get(props, kKeyUpdateInfo)) {
+		const CachedUpdateInfo update = FilterService::Instance().GetCachedUpdateInfo();
+		if (update.has_update && !update.version.empty()) {
+			const char *raw_pattern = obs_module_text("MuteAdSource.UpdateAvailable");
+			std::string text = raw_pattern ? raw_pattern : "";
+			const size_t pos = text.find("%1");
+			if (pos != std::string::npos)
+				text.replace(pos, 2, update.version);
+			obs_property_set_description(info, text.c_str());
+			obs_property_set_visible(info, true);
+		} else {
+			obs_property_set_description(info, "");
+			obs_property_set_visible(info, false);
+		}
+	}
 	const bool show_url_actions = ShouldShowUrlActions(data);
 	if (obs_property_t *info = obs_properties_get(props, kKeyCurrentUrlInfo)) {
 		const std::string current =
@@ -1093,6 +1109,8 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 				   OnInteractOpenClicked, data);
 	obs_properties_add_button2(props, kKeyOpenSettings, obs_module_text("MuteAdSource.OpenSettings"),
 				   OnOpenSettingsClicked, data);
+	obs_property_t *update_info = obs_properties_add_text(props, kKeyUpdateInfo, "", OBS_TEXT_INFO);
+	obs_property_text_set_info_type(update_info, OBS_TEXT_INFO_NORMAL);
 
 	SetInfoDescriptions(props, data);
 	return props;

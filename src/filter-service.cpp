@@ -14,9 +14,19 @@
 
 #include <winhttp.h>
 
+#ifndef MUTEAD_VERSION
+#define MUTEAD_VERSION "1.2.2"
+#endif
+
 namespace mutead {
 
 namespace {
+
+constexpr const char *kLatestReleaseApiUrl =
+	"https://api.github.com/repos/Bitgaram-vtuber/obs-mutead-browser/releases/latest";
+constexpr const char *kReleasesLatestUrl =
+	"https://github.com/Bitgaram-vtuber/obs-mutead-browser/releases/latest";
+constexpr int64_t kUpdateCheckIntervalSeconds = 24 * 3600;
 
 constexpr size_t kMaxListBytes = 16 * 1024 * 1024;
 constexpr size_t kMaxCustomUrls = 32;
@@ -248,6 +258,73 @@ bool IsValidHttpUrl(const std::string &url)
 	return lower.rfind("https://", 0) == 0 || lower.rfind("http://", 0) == 0;
 }
 
+int64_t NowUnixSeconds()
+{
+	return std::chrono::duration_cast<std::chrono::seconds>(
+		       std::chrono::system_clock::now().time_since_epoch())
+		.count();
+}
+
+void ReplaceAll(std::string &text, const std::string &needle, const std::string &value)
+{
+	if (needle.empty())
+		return;
+	size_t pos = 0;
+	while ((pos = text.find(needle, pos)) != std::string::npos) {
+		text.replace(pos, needle.size(), value);
+		pos += value.size();
+	}
+}
+
+std::string StripVersionPrefix(std::string version)
+{
+	version = TrimCopy(version);
+	if (!version.empty() && (version[0] == 'v' || version[0] == 'V'))
+		version.erase(0, 1);
+	return version;
+}
+
+bool ParseSemver(const std::string &text, int &major, int &minor, int &patch)
+{
+	const std::string value = StripVersionPrefix(text);
+	int numbers[3] = {0, 0, 0};
+	size_t pos = 0;
+	for (int part = 0; part < 3; ++part) {
+		if (pos >= value.size() || value[pos] < '0' || value[pos] > '9')
+			return false;
+		int number = 0;
+		while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') {
+			number = number * 10 + (value[pos] - '0');
+			if (number > 1000000)
+				return false;
+			++pos;
+		}
+		numbers[part] = number;
+		if (part < 2) {
+			if (pos >= value.size() || value[pos] != '.')
+				return false;
+			++pos;
+		}
+	}
+	major = numbers[0];
+	minor = numbers[1];
+	patch = numbers[2];
+	return true;
+}
+
+bool IsNewerVersion(const std::string &candidate, const std::string &current)
+{
+	int cmajor = 0, cminor = 0, cpatch = 0;
+	int nmajor = 0, nminor = 0, npatch = 0;
+	if (!ParseSemver(candidate, cmajor, cminor, cpatch) || !ParseSemver(current, nmajor, nminor, npatch))
+		return false;
+	if (cmajor != nmajor)
+		return cmajor > nmajor;
+	if (cminor != nminor)
+		return cminor > nminor;
+	return cpatch > npatch;
+}
+
 } // namespace
 
 FilterService &FilterService::Instance()
@@ -363,6 +440,11 @@ void FilterService::LoadSettingsLocked()
 	obs_data_set_default_bool(data, "crackle_enabled", true);
 	obs_data_set_default_string(data, "last_update", "");
 	obs_data_set_default_bool(data, "last_update_failed", false);
+	obs_data_set_default_bool(data, "check_updates_on_startup", true);
+	obs_data_set_default_int(data, "last_update_check", 0);
+	obs_data_set_default_string(data, "latest_release_version", "");
+	obs_data_set_default_string(data, "latest_release_url", "");
+	obs_data_set_default_string(data, "last_seen_version", "");
 	obs_data_set_default_string(data, "custom_urls", "");
 	obs_data_set_default_string(data, "disabled_custom_urls", "");
 	obs_data_set_default_string(data, "store_filters", "");
@@ -381,6 +463,11 @@ void FilterService::LoadSettingsLocked()
 	raw.crackle_enabled = obs_data_get_bool(data, "crackle_enabled");
 	raw.last_update = obs_data_get_string(data, "last_update");
 	raw.last_update_failed = obs_data_get_bool(data, "last_update_failed");
+	raw.check_updates_on_startup = obs_data_get_bool(data, "check_updates_on_startup");
+	raw.last_update_check = obs_data_get_int(data, "last_update_check");
+	raw.latest_release_version = obs_data_get_string(data, "latest_release_version");
+	raw.latest_release_url = obs_data_get_string(data, "latest_release_url");
+	raw.last_seen_version = obs_data_get_string(data, "last_seen_version");
 	raw.custom_urls = SplitLines(obs_data_get_string(data, "custom_urls"));
 	raw.disabled_custom_urls = SplitLines(obs_data_get_string(data, "disabled_custom_urls"));
 	for (const std::string &line : SplitOn(obs_data_get_string(data, "store_filters"), '\n')) {
@@ -428,6 +515,11 @@ void FilterService::SaveSettingsLocked() const
 	obs_data_set_bool(data, "crackle_enabled", settings_.crackle_enabled);
 	obs_data_set_string(data, "last_update", settings_.last_update.c_str());
 	obs_data_set_bool(data, "last_update_failed", settings_.last_update_failed);
+	obs_data_set_bool(data, "check_updates_on_startup", settings_.check_updates_on_startup);
+	obs_data_set_int(data, "last_update_check", settings_.last_update_check);
+	obs_data_set_string(data, "latest_release_version", settings_.latest_release_version.c_str());
+	obs_data_set_string(data, "latest_release_url", settings_.latest_release_url.c_str());
+	obs_data_set_string(data, "last_seen_version", settings_.last_seen_version.c_str());
 	obs_data_set_string(data, "custom_urls", JoinLines(settings_.custom_urls).c_str());
 	obs_data_set_string(data, "disabled_custom_urls", JoinLines(settings_.disabled_custom_urls).c_str());
 	std::string store_lines;
@@ -458,6 +550,17 @@ GlobalFilterSettings FilterService::Sanitize(const GlobalFilterSettings &raw) co
 	GlobalFilterSettings out = raw;
 	if (out.variant != "standard" && out.variant != "unified" && out.variant != "classic")
 		out.variant = "unified";
+	if (out.last_update_check < 0)
+		out.last_update_check = 0;
+	out.latest_release_version = StripVersionPrefix(out.latest_release_version);
+	if (out.latest_release_version.size() > 64)
+		out.latest_release_version.clear();
+	out.latest_release_url = TrimCopy(out.latest_release_url);
+	if (!IsValidHttpUrl(out.latest_release_url))
+		out.latest_release_url.clear();
+	out.last_seen_version = TrimCopy(out.last_seen_version);
+	if (out.last_seen_version.size() > 64)
+		out.last_seen_version.clear();
 
 	std::vector<std::string> urls;
 	for (const auto &item : raw.custom_urls) {
@@ -1090,6 +1193,10 @@ void FilterService::ProcessStoreInstall()
 		std::lock_guard<std::mutex> lock(settings_m_);
 		updated.last_update = settings_.last_update;
 		updated.last_update_failed = settings_.last_update_failed;
+		updated.last_update_check = settings_.last_update_check;
+		updated.latest_release_version = settings_.latest_release_version;
+		updated.latest_release_url = settings_.latest_release_url;
+		updated.last_seen_version = settings_.last_seen_version;
 		settings_ = Sanitize(updated);
 		SaveSettingsLocked();
 		updated = settings_;
@@ -1105,6 +1212,180 @@ void FilterService::ProcessStoreInstall()
 	finish(true, entry.key, "installed");
 }
 
+CachedUpdateInfo FilterService::GetCachedUpdateInfo() const
+{
+	CachedUpdateInfo info;
+	std::lock_guard<std::mutex> lock(settings_m_);
+	const std::string version = StripVersionPrefix(settings_.latest_release_version);
+	if (!version.empty() && IsNewerVersion(version, MUTEAD_VERSION)) {
+		info.has_update = true;
+		info.version = version;
+		info.url = IsValidHttpUrl(settings_.latest_release_url) ? settings_.latest_release_url
+								      : std::string(kReleasesLatestUrl);
+	}
+	return info;
+}
+
+bool FilterService::IsUpdateCheckRunning() const
+{
+	return update_check_running_.load(std::memory_order_acquire);
+}
+
+void FilterService::SetUpdateAvailableCallback(std::function<void(bool)> callback)
+{
+	std::lock_guard<std::mutex> lock(update_cb_m_);
+	update_available_cb_ = std::move(callback);
+}
+
+void FilterService::SetCheckForUpdatesOnStartup(bool enabled)
+{
+	std::lock_guard<std::mutex> lock(settings_m_);
+	if (settings_.check_updates_on_startup == enabled)
+		return;
+	settings_.check_updates_on_startup = enabled;
+	SaveSettingsLocked();
+}
+
+void FilterService::ScheduleStartupUpdateCheck()
+{
+	{
+		std::lock_guard<std::mutex> lock(wake_m_);
+		startup_update_due_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		startup_update_scheduled_ = true;
+		wake_schedule_ = true;
+	}
+	wake_cv_.notify_all();
+}
+
+void FilterService::LogFriendlyUpdateOnce(const CachedUpdateInfo &info)
+{
+	if (!info.has_update || info.version.empty() || info.url.empty())
+		return;
+	{
+		std::lock_guard<std::mutex> lock(update_log_m_);
+		if (update_log_emitted_)
+			return;
+		update_log_emitted_ = true;
+	}
+	const char *raw_pattern = obs_module_text("MuteAd.Update.LogNotice");
+	std::string text = raw_pattern ? raw_pattern : "";
+	ReplaceAll(text, "%1", info.version);
+	ReplaceAll(text, "%2", MUTEAD_VERSION);
+	ReplaceAll(text, "%3", info.url);
+	blog(LOG_INFO, "%s", text.c_str());
+}
+
+void FilterService::NotifyUpdateAvailable(bool available)
+{
+	std::function<void(bool)> callback;
+	{
+		std::lock_guard<std::mutex> lock(update_cb_m_);
+		callback = update_available_cb_;
+	}
+	if (callback)
+		callback(available);
+}
+
+void FilterService::HandleStartupUpdateState()
+{
+	bool log_post_update = false;
+	{
+		std::lock_guard<std::mutex> lock(settings_m_);
+		bool changed = false;
+		if (settings_.last_seen_version.empty()) {
+			settings_.last_seen_version = MUTEAD_VERSION;
+			changed = true;
+		} else if (settings_.last_seen_version != MUTEAD_VERSION) {
+			log_post_update = true;
+			settings_.last_seen_version = MUTEAD_VERSION;
+			changed = true;
+		}
+		if (changed)
+			SaveSettingsLocked();
+	}
+	if (log_post_update) {
+		const char *raw_pattern = obs_module_text("MuteAd.Update.PostUpdateLog");
+		std::string text = raw_pattern ? raw_pattern : "";
+		ReplaceAll(text, "%1", MUTEAD_VERSION);
+		ReplaceAll(text, "%2", kReleasesLatestUrl);
+		blog(LOG_INFO, "%s", text.c_str());
+	}
+	LogFriendlyUpdateOnce(GetCachedUpdateInfo());
+}
+
+void FilterService::ProcessUpdateCheck(bool from_startup)
+{
+	if (from_startup) {
+		bool enabled = true;
+		{
+			std::lock_guard<std::mutex> lock(settings_m_);
+			enabled = settings_.check_updates_on_startup;
+		}
+		if (!enabled) {
+			const CachedUpdateInfo info = GetCachedUpdateInfo();
+			LogFriendlyUpdateOnce(info);
+			NotifyUpdateAvailable(info.has_update);
+			return;
+		}
+	}
+	bool due = false;
+	{
+		std::lock_guard<std::mutex> lock(settings_m_);
+		const int64_t now = NowUnixSeconds();
+		const int64_t last = settings_.last_update_check;
+		due = last <= 0 || now < last || (now - last) >= kUpdateCheckIntervalSeconds;
+	}
+	if (!due) {
+		const CachedUpdateInfo info = GetCachedUpdateInfo();
+		LogFriendlyUpdateOnce(info);
+		NotifyUpdateAvailable(info.has_update);
+		return;
+	}
+
+	update_check_running_.store(true, std::memory_order_release);
+	std::string body;
+	const std::string user_agent = std::string("MuteAd/") + MUTEAD_VERSION;
+	const bool ok = HttpGetSmall(kLatestReleaseApiUrl, user_agent, 3000, 512 * 1024, body);
+	std::string new_version;
+	std::string new_url;
+	if (ok && !body.empty()) {
+		std::string tag_name;
+		std::string html_url;
+		if (ExtractJsonStringField(body, "tag_name", tag_name) &&
+		    ExtractJsonStringField(body, "html_url", html_url)) {
+			tag_name = StripVersionPrefix(tag_name);
+			html_url = TrimCopy(html_url);
+			int maj = 0, min = 0, pat = 0;
+			if (ParseSemver(tag_name, maj, min, pat) && IsValidHttpUrl(html_url)) {
+				new_version = tag_name;
+				new_url = html_url;
+			}
+		}
+	}
+	const int64_t now = NowUnixSeconds();
+	{
+		std::lock_guard<std::mutex> lock(settings_m_);
+		settings_.last_update_check = now;
+		if (!new_version.empty())
+			settings_.latest_release_version = new_version;
+		if (!new_url.empty())
+			settings_.latest_release_url = new_url;
+		settings_ = Sanitize(settings_);
+		SaveSettingsLocked();
+	}
+	update_check_running_.store(false, std::memory_order_release);
+
+	const CachedUpdateInfo info = GetCachedUpdateInfo();
+	if (info.has_update) {
+		LogFriendlyUpdateOnce(info);
+	} else if (!ok) {
+		blog(LOG_DEBUG, "[MuteAd] Update check skipped or failed (offline/rate-limited).");
+	} else {
+		blog(LOG_DEBUG, "[MuteAd] Update check: up to date (v%s).", MUTEAD_VERSION);
+	}
+	NotifyUpdateAvailable(info.has_update);
+}
+
 void FilterService::Start()
 {
 	{
@@ -1114,6 +1395,11 @@ void FilterService::Start()
 		started_ = true;
 		LoadSettingsLocked();
 	}
+	{
+		std::lock_guard<std::mutex> lock(update_log_m_);
+		update_log_emitted_ = false;
+	}
+	HandleStartupUpdateState();
 	LoadUserscriptCache();
 	// Restore the lightweight statistics JSON (ignore missing/corrupt files).
 	{
@@ -1286,6 +1572,10 @@ void FilterService::ApplySettings(const GlobalFilterSettings &raw)
 		std::lock_guard<std::mutex> lock(settings_m_);
 		sanitized.last_update = settings_.last_update;
 		sanitized.last_update_failed = settings_.last_update_failed;
+		sanitized.last_update_check = settings_.last_update_check;
+		sanitized.latest_release_version = settings_.latest_release_version;
+		sanitized.latest_release_url = settings_.latest_release_url;
+		sanitized.last_seen_version = settings_.last_seen_version;
 		settings_ = sanitized;
 		SaveSettingsLocked();
 	}
@@ -1369,10 +1659,12 @@ void FilterService::WorkerLoop()
 		bool do_refresh = false;
 		bool do_catalog = false;
 		bool do_install = false;
+		bool do_update = false;
 		{
 			std::unique_lock<std::mutex> lock(wake_m_);
 			auto ready = [this] {
-				return stop_flag_ || wake_flag_ || wake_catalog_ || wake_install_;
+				return stop_flag_ || wake_flag_ || wake_catalog_ || wake_install_ ||
+				       wake_schedule_;
 			};
 			if (initial) {
 				wake_cv_.wait_for(lock, std::chrono::seconds(2), ready);
@@ -1384,7 +1676,10 @@ void FilterService::WorkerLoop()
 				wake_force_ = false;
 				wake_flag_ = false;
 			} else {
-				wake_cv_.wait_until(lock, NextRetryDeadline(), ready);
+				auto deadline = NextRetryDeadline();
+				if (startup_update_scheduled_ && startup_update_due_ < deadline)
+					deadline = startup_update_due_;
+				wake_cv_.wait_until(lock, deadline, ready);
 				if (stop_flag_)
 					break;
 				do_refresh = wake_flag_;
@@ -1396,11 +1691,18 @@ void FilterService::WorkerLoop()
 			do_install = wake_install_;
 			wake_catalog_ = false;
 			wake_install_ = false;
+			wake_schedule_ = false;
+			if (startup_update_scheduled_ && startup_update_due_ <= std::chrono::steady_clock::now()) {
+				startup_update_scheduled_ = false;
+				do_update = true;
+			}
 		}
 		if (do_install)
 			ProcessStoreInstall();
 		if (do_catalog)
 			RefreshCatalog(false);
+		if (do_update)
+			ProcessUpdateCheck(true);
 		if (do_refresh)
 			RefreshNow(force);
 	}

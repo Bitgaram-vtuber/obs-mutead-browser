@@ -45,6 +45,17 @@ struct GlobalFilterSettings {
 	std::vector<std::string> whitelist;
 	std::string last_update; // "YYYY-MM-DD HH:MM:SS" (local time) or empty
 	bool last_update_failed = false;
+	bool check_updates_on_startup = true;
+	int64_t last_update_check = 0; // Unix epoch seconds of last GitHub release check attempt
+	std::string latest_release_version; // stripped tag, e.g. "1.2.2"
+	std::string latest_release_url; // GitHub release html_url
+	std::string last_seen_version; // plugin version last launched (post-update log)
+};
+
+struct CachedUpdateInfo {
+	bool has_update = false;
+	std::string version;
+	std::string url;
 };
 
 // Single shared instance owning the global Rust engine handle, cached filter texts and the
@@ -98,6 +109,13 @@ public:
 	uint64_t CatalogSerial() const;
 	std::string CatalogCacheJson() const;
 
+	// Quiet GitHub Releases update check (cached in filter-settings.json, at most once/24h).
+	CachedUpdateInfo GetCachedUpdateInfo() const;
+	bool IsUpdateCheckRunning() const;
+	void ScheduleStartupUpdateCheck();
+	void SetCheckForUpdatesOnStartup(bool enabled);
+	void SetUpdateAvailableCallback(std::function<void(bool)> callback);
+
 	// Runs one refresh synchronously on the calling thread. Exposed for tests/diagnostics.
 	void RefreshNow(bool force);
 
@@ -132,6 +150,10 @@ private:
 	std::string CatalogCachePath() const;
 	void RefreshCatalog(bool force);
 	void ProcessStoreInstall();
+	void HandleStartupUpdateState();
+	void ProcessUpdateCheck(bool from_startup);
+	void LogFriendlyUpdateOnce(const CachedUpdateInfo &info);
+	void NotifyUpdateAvailable(bool available);
 	std::vector<std::string> EffectiveCustomUrls(const GlobalFilterSettings &settings) const;
 
 	struct RetryEntry {
@@ -149,6 +171,9 @@ private:
 	bool wake_force_ = false;
 	bool wake_catalog_ = false;
 	bool wake_install_ = false;
+	bool wake_schedule_ = false;
+	bool startup_update_scheduled_ = false;
+	std::chrono::steady_clock::time_point startup_update_due_{};
 	bool stop_flag_ = false;
 	bool started_ = false;
 	std::atomic<bool> cache_save_pending_{false};
@@ -171,6 +196,11 @@ private:
 	std::string store_install_message_;
 	uint64_t store_install_serial_ = 0;
 	std::atomic<uint64_t> catalog_serial_{0};
+	std::atomic<bool> update_check_running_{false};
+	std::mutex update_log_m_;
+	bool update_log_emitted_ = false;
+	std::mutex update_cb_m_;
+	std::function<void(bool)> update_available_cb_;
 
 	// Transient download failures (HTTP 429 / 5xx / network / empty response) retry with
 	// 15s -> 30s -> 60s -> 120s exponential backoff instead of waiting for the 6h refresh.
