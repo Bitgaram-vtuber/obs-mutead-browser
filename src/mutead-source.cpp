@@ -53,6 +53,48 @@ constexpr const char *kKeySaveCurrentUrl = "mutead_save_current_url";
 constexpr const char *kKeyRevertCurrentUrl = "mutead_revert_current_url";
 constexpr const char *kKeyInternalVolume = "internal_volume";
 
+// Coalesces live URL changes (SPA/navigation) into at most one pending OBS UI task that
+// refreshes the open Properties view. SourceDestroy clears `source` under the same mutex
+// before deleting the source, so a queued refresh can never touch freed memory.
+struct SourceUrlNotify {
+	std::mutex mutex;
+	obs_source_t *source = nullptr;
+	bool pending = false;
+};
+
+struct UrlPropertiesRefreshTask {
+	std::shared_ptr<SourceUrlNotify> notify;
+};
+
+void RunUrlPropertiesRefreshTask(void *param)
+{
+	std::unique_ptr<UrlPropertiesRefreshTask> task(static_cast<UrlPropertiesRefreshTask *>(param));
+	const std::shared_ptr<SourceUrlNotify> notify = std::move(task->notify);
+	std::lock_guard<std::mutex> lock(notify->mutex);
+	if (notify->source)
+		obs_source_update_properties(notify->source);
+	notify->pending = false;
+}
+
+void ScheduleUrlPropertiesRefresh(const std::shared_ptr<SourceUrlNotify> &notify)
+{
+	if (!notify)
+		return;
+	{
+		std::lock_guard<std::mutex> lock(notify->mutex);
+		if (!notify->source || notify->pending)
+			return;
+		notify->pending = true;
+	}
+	auto *task = new (std::nothrow) UrlPropertiesRefreshTask{notify};
+	if (!task) {
+		std::lock_guard<std::mutex> lock(notify->mutex);
+		notify->pending = false;
+		return;
+	}
+	obs_queue_task(OBS_TASK_UI, RunUrlPropertiesRefreshTask, task, false);
+}
+
 // Holds the WGC capture object handed over by the WebView2 UI thread. Shared with the
 // callback so a late callback can never touch freed source memory.
 struct CaptureSlot {
@@ -66,6 +108,7 @@ struct MuteAdSource {
 	uint64_t session_id = 0;
 	std::shared_ptr<SessionShared> shared;
 	std::shared_ptr<CaptureSlot> slot;
+	std::shared_ptr<SourceUrlNotify> url_notify;
 
 	// Settings, guarded by settings_m.
 	std::mutex settings_m;
@@ -396,6 +439,10 @@ void *SourceCreate(obs_data_t *settings, obs_source_t *source)
 	data->source = source;
 	data->shared = std::make_shared<SessionShared>();
 	data->slot = std::make_shared<CaptureSlot>();
+	data->url_notify = std::make_shared<SourceUrlNotify>();
+	data->url_notify->source = source;
+	data->shared->SetUrlChangedCallback(
+		[notify = data->url_notify] { ScheduleUrlPropertiesRefresh(notify); });
 	data->session_id = WebViewRuntime::Instance().NextSessionId();
 	if (settings)
 		ApplySettings(data, settings, true);
@@ -407,6 +454,14 @@ void SourceDestroy(void *ptr)
 	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
 	if (!data)
 		return;
+
+	// Detach URL-change notifications before teardown can emit more of them.
+	if (data->shared)
+		data->shared->SetUrlChangedCallback(nullptr);
+	if (data->url_notify) {
+		std::lock_guard<std::mutex> lock(data->url_notify->mutex);
+		data->url_notify->source = nullptr;
+	}
 
 	// Stop audio first so no callback can reach `data` after this point.
 	data->audio.Stop();

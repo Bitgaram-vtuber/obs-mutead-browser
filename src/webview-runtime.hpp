@@ -93,10 +93,23 @@ struct SessionShared {
 
 	// Last real page URL reported by WebView2 SourceChanged/HistoryChanged (SPA-safe).
 	// Read by the OBS source properties on the main thread.
-	void SetCurrentUrl(const std::string &url)
+	void SetUrlChangedCallback(std::function<void()> callback)
 	{
 		std::lock_guard<std::mutex> lock(current_url_m);
-		current_url = url;
+		url_changed_callback = std::move(callback);
+	}
+	void SetCurrentUrl(const std::string &url)
+	{
+		std::function<void()> callback;
+		{
+			std::lock_guard<std::mutex> lock(current_url_m);
+			if (current_url == url)
+				return;
+			current_url = url;
+			callback = url_changed_callback;
+		}
+		if (callback)
+			callback();
 	}
 	std::string GetCurrentUrl() const
 	{
@@ -105,6 +118,7 @@ struct SessionShared {
 	}
 	mutable std::mutex current_url_m;
 	std::string current_url;
+	std::function<void()> url_changed_callback;
 };
 
 class WebViewRuntime {
