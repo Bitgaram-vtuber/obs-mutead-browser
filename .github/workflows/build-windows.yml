@@ -16,7 +16,8 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  # Only PR runs cancel each other. Main/tag runs queue so an in-flight auto-release is never cancelled mid-publish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   OBS_VERSION: "33.0.3"
@@ -100,6 +101,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set OBS workspace paths
         run: |
@@ -245,6 +248,7 @@ jobs:
         shell: pwsh
         env:
           DISPATCH_VERSION: ${{ inputs.version }}
+          MUTEAD_AUTO_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'chore(deps)') }}
         run: |
           $ErrorActionPreference = "Stop"
           $fallback = "$env:MUTEAD_FALLBACK_VERSION"
@@ -257,6 +261,14 @@ jobs:
           } elseif ($env:GITHUB_REF_TYPE -eq 'tag') {
             $ver = ($env:GITHUB_REF_NAME -replace '^[vV]', '')
             $source = "git tag $env:GITHUB_REF_NAME"
+          } elseif ($env:MUTEAD_AUTO_RELEASE -eq 'true') {
+            # chore(deps) push to main: the auto-release job publishes this same target tag.
+            $autoTag = (& .github/scripts/resolve-auto-release-tag.ps1 | Select-Object -Last 1)
+            if ([string]::IsNullOrWhiteSpace($autoTag) -or $autoTag -notmatch '^v\d+\.\d+\.\d+$') {
+              throw "Auto-release tag resolution failed: '$autoTag'"
+            }
+            $ver = ($autoTag -replace '^v', '')
+            $source = "auto-release tag $autoTag"
           } else {
             # Cargo.toml is read, but only used when it is NEWER than the built-in fallback:
             # the manifest can lag behind release tags (it still said 0.1.0 when v0.1.1 shipped).
@@ -388,7 +400,7 @@ jobs:
           retention-days: 30
 
   release:
-    name: Draft GitHub Release
+    name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build]
     runs-on: windows-2025
@@ -439,14 +451,127 @@ jobs:
           & .github/scripts/generate-release-notes.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Create or update draft release
+      - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ steps.notes.outputs.title }}
           body_path: ${{ steps.notes.outputs.body_path }}
-          draft: true
+          draft: false
           prerelease: false
+          make_latest: true
+          files: |
+            ${{ steps.package.outputs.setup_path }}
+            ${{ steps.package.outputs.zip_path }}
+            ${{ steps.package.outputs.uninstall_path }}
+
+  auto-release:
+    name: Auto-release for cargo dependency updates
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      startsWith(github.event.head_commit.message, 'chore(deps)')
+    needs: [build]
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: next
+        env:
+          MUTEAD_RESOLVE_OUTPUT: "1"
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .github/scripts/resolve-auto-release-tag.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check existing release on rerun
+        id: guard
+        if: steps.next.outputs.resume == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXT_TAG: ${{ steps.next.outputs.next_tag }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          & gh release view $env:NEXT_TAG --repo $env:GITHUB_REPOSITORY --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $env:NEXT_TAG already exists; skipping auto-release."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "skip=true" -Encoding utf8
+          } else {
+            Write-Host "Tag $env:NEXT_TAG already points at HEAD without a release; resuming publication."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "skip=false" -Encoding utf8
+          }
+
+      - name: Create and push release tag
+        if: steps.guard.outputs.skip != 'true' && steps.next.outputs.resume != 'true'
+        env:
+          NEXT_TAG: ${{ steps.next.outputs.next_tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git tag $env:NEXT_TAG
+          if ($LASTEXITCODE -ne 0) { throw "Failed to create tag $env:NEXT_TAG" }
+          git push origin $env:NEXT_TAG
+          if ($LASTEXITCODE -ne 0) { throw "Failed to push tag $env:NEXT_TAG" }
+          Write-Host "Pushed release tag $env:NEXT_TAG"
+
+      - name: Download installer artifact
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: MuteAd-windows-x64-setup
+          path: ${{ runner.temp }}/release-assets/setup
+
+      - name: Download portable artifact
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: MuteAd-windows-x64
+          path: ${{ runner.temp }}/release-assets/package
+
+      - name: Package release assets
+        id: package
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          GITHUB_REF_NAME: ${{ steps.next.outputs.next_tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .github/scripts/package-release.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate release notes
+        id: notes
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          VAAYA_API_KEY: ${{ secrets.VAAYA_API_KEY }}
+          RELEASE_TAG: ${{ steps.next.outputs.next_tag }}
+          PREV_TAG: ${{ steps.package.outputs.prev_tag }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SETUP_SHA256: ${{ steps.package.outputs.setup_sha256 }}
+          ZIP_SHA256: ${{ steps.package.outputs.zip_sha256 }}
+          COMMITS_FILE: ${{ steps.package.outputs.commits_path }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .github/scripts/generate-release-notes.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish release
+        if: steps.guard.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.next.outputs.next_tag }}
+          name: ${{ steps.notes.outputs.title }}
+          body_path: ${{ steps.notes.outputs.body_path }}
+          draft: false
+          prerelease: false
+          make_latest: true
           files: |
             ${{ steps.package.outputs.setup_path }}
             ${{ steps.package.outputs.zip_path }}
