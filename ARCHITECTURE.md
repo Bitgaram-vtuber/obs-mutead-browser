@@ -454,8 +454,11 @@ UI 스레드에서 WebView 세션을 동기적으로 파괴(8초 타임아웃 �
   스테이징한 `package/` 폴더를 `MuteAd-windows-x64` 아티팩트로 올립니다(아티팩트를 내려받으면
   `MuteAd-windows-x64.zip` 하나가 되고, zip 루트에 바로 `obs-studio/plugins/mutead/...`가
   들어 있음). `main` 푸시와 `v*` 태그 푸시, 수동 실행(`workflow_dispatch`)에서 돕니다.
-  **태그 푸시는 자동으로 GitHub Release를 만들지 않으며**, Release 게시는 유지보수자가 직접
-  합니다.
+  `v*` 태그 푸시 시 Release 잡이, `chore(deps)` PR 머지 시 Auto-release 잡이
+  **자동으로 GitHub Release(초안/정식)를 생성**하고 `.exe` · `.zip` · `.bat` 산출물을
+  첨부합니다. 또한 `Resolve build version` 단계에서 해석한 버전 1개를
+  `MUTEAD_PLUGIN_VERSION`(DLL)과 `MUTEAD_INSTALLER_VERSION`(설치 파일)에 동시 전달하고,
+  ISCC 직전에 `CMakeCache.txt`를 대조 검증해 버전 불일치를 원천 차단합니다.
 - OBS 33의 포터블 플러그인 레이아웃:
 
 ```
@@ -510,3 +513,8 @@ OBS 공식 정책([Legacy Plugin Developer Info](https://obsproject.com/kb/legac
 - **경량 `@match` 유저스크립트 로더 (`crackle`)**: `crates/mutead-filter-core/src/userscript.rs`에서 `@match` 규칙을 파싱해 `FilteringDev/crackle`(`MPL-2.0`)을 `AddScriptToExecuteOnDocumentCreated` 경로로 주입합니다. `chzzk.naver.com` 접속 시에만 동작하며 다른 사이트에는 영향을 주지 않습니다.
 - **조용한 새 버전 알림 배너 (`v1.2.0`)**: 설정 창을 열 때 기존 `WinHttpOpen` 경로로 GitHub Releases 최신 태그를 1회 조회하고, 새 버전이 있을 때만 상단 인디고 배너(`×` 닫기)를 표시합니다. 자동 다운로드·자동 파일 교체는 수행하지 않습니다.
 - **전용 설정 창 & 브라우저 데이터 초기화 (`v1.2.0` 반영 완료)**: 전역 필터·예외·통계는 `도구 → MuteAd 설정...`(커스텀 다크 Qt 6 UI)에 모여 있으며, 필터·설정은 `%AppData%\obs-studio\plugin_config\mutead\`에, 캐시·브라우저 프로필은 `%LocalAppData%\MuteAd\`에 분리 저장됩니다. 로그인·쿠키 초기화는 활성 WebView2 소스가 있을 때 `ICoreWebView2Profile2::ClearBrowsingDataAll`을 호출하고, 소스가 0개일 때는 잠기지 않은 `%LocalAppData%\MuteAd\WebView2` 폴더만 정리하는 구조입니다.
+## 12. v1.2.1 ~ v1.2.3 추가 구성 요소
+
+- **열어 둔 `속성` 창 실시간 URL 갱신 (`v1.2.1`)**: `상호작용` 창 등에서 현재 페이지 주소가 바뀔 때 `obs_source_update_properties`를 호출해, 이미 열려 있는 OBS `속성` 창의 `현재 페이지` 표시가 닫지 않고도 즉시 갱신됩니다.
+- **조용한 하루 1회 업데이트 확인 · 4곳 알림 · 환영 로그 · `번역 폴더 열기` (`v1.2.2`)**: OBS 시작 약 5초 뒤 하루에 한 번(24시간 간격, 팝업 없음, 기본 ON/OFF 토글 가능) GitHub Releases 최신 태그를 확인합니다. 새 버전이 있으면 `OBS 로그`(세션당 1줄), `도구 → MuteAd 설정... (새 버전)`, 소스 `속성` 창 안내 1줄, 설정 창 상단 배너의 4곳에 표시합니다. `last_seen_version`과 현재 버전을 비교해 업데이트 직후 첫 실행 시 환영 로그 1줄을 남기며, `고급 설정` 탭의 `번역 폴더 열기` 버튼으로 로케일 `.ini` 폴더를 바로 열 수 있습니다.
+- **DLL · 설치 파일 버전 단일 소스 자동 동기화 (`v1.2.3`)**: `CMakeLists.txt`가 `-DMUTEAD_PLUGIN_VERSION` 오버라이드를 받아 `MUTEAD_VERSION`에 주입하고(앞의 `v` 제거, 미지정 시 `PROJECT_VERSION`), `build-windows.yml`이 동일한 해석 버전을 CMake와 Inno Setup 양쪽에 전달한 뒤 ISCC 직전에 `CMakeCache.txt`를 대조 검문합니다. `src/filter-service.cpp`의 `ParseSemver` · `IsNewerVersion`은 정수 3자리 비교라 `v1.2.10 > v1.2.2`도 정확히 처리합니다.
