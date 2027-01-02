@@ -499,6 +499,7 @@ struct Session {
 	uint64_t scriptlet_seq = 0;
 	bool pending_initial_navigation = false;
 	bool pending_navigation_reload = false;
+	bool pending_navigation_ignore_cache = false;
 	bool scriptlet_exec_check_sent = false;
 
 	// Internal page media volume multiplier (0..100%). Registered as a document-created
@@ -933,9 +934,10 @@ struct WebViewRuntime::Impl {
 	void UpdateScriptletForUrl(Session *session, const std::string &url, bool force = false);
 	void RemoveScriptletScript(Session *session);
 	void BeginInitialNavigationWithScriptlet(Session *session, const std::string &url, const std::string &script,
-						 bool reload = false);
+						 bool reload = false, bool ignore_cache = false);
 	void CompletePendingNavigation(Session *session, uint64_t seq, const char *reason);
-	void ReloadSession(Session *session);
+	void ReloadSession(Session *session, bool ignore_cache = false);
+	void ReloadWebView(Session *session, bool ignore_cache);
 	void VerifyScriptletExecution(Session *session);
 	bool HandlePopupShortcut(const MSG &msg);
 	void EvaluateSleep(Session *session);
@@ -1503,6 +1505,7 @@ void WebViewRuntime::Impl::TeardownSession(Session &session)
 	KillTimer(session.host_window, kScriptletNavTimerId);
 	session.pending_initial_navigation = false;
 	session.pending_navigation_reload = false;
+	session.pending_navigation_ignore_cache = false;
 	session.pending_mouse.clear();
 	session.pressed_keys.clear();
 
@@ -1777,6 +1780,7 @@ void WebViewRuntime::Impl::CloseController(Session *session)
 	++session->volume_seq;
 	session->pending_initial_navigation = false;
 	session->pending_navigation_reload = false;
+	session->pending_navigation_ignore_cache = false;
 	session->scriptlet_exec_check_sent = false;
 	if (session->shared) {
 		session->shared->page_loaded.store(false);
@@ -2673,25 +2677,27 @@ void WebViewRuntime::Impl::CompletePendingNavigation(Session *session, uint64_t 
 	if (!session || !session->pending_initial_navigation || seq != session->scriptlet_seq)
 		return;
 	const bool reload = session->pending_navigation_reload;
+	const bool ignore_cache = session->pending_navigation_ignore_cache;
 	session->pending_initial_navigation = false;
 	session->pending_navigation_reload = false;
+	session->pending_navigation_ignore_cache = false;
 	if (session->host_window)
 		KillTimer(session->host_window, kScriptletNavTimerId);
 	Log(LOG_INFO, "MuteAd: 스크립틀릿 준비 후 %s 시작 (%s, host=%s, scriptlet=%zu bytes)",
-	    reload ? "Reload" : "Navigate", reason,
+	    reload ? (ignore_cache ? "Reload(no-cache)" : "Reload") : "Navigate", reason,
 	    HostFromUrlForLog(reload && !session->scriptlet_url.empty() ? session->scriptlet_url : session->desired_url)
 		.c_str(),
 	    session->scriptlet_script.size());
 	if (session->webview) {
 		if (reload)
-			session->webview->Reload();
+			ReloadWebView(session, ignore_cache);
 		else
 			session->webview->Navigate(NavigableUrlOrBlank(session->desired_url).c_str());
 	}
 }
 
 void WebViewRuntime::Impl::BeginInitialNavigationWithScriptlet(Session *session, const std::string &url,
-							      const std::string &script, bool reload)
+							      const std::string &script, bool reload, bool ignore_cache)
 {
 	if (!session || !session->webview)
 		return;
@@ -2702,6 +2708,7 @@ void WebViewRuntime::Impl::BeginInitialNavigationWithScriptlet(Session *session,
 	RemoveScriptletScript(session);
 	session->pending_initial_navigation = true;
 	session->pending_navigation_reload = reload;
+	session->pending_navigation_ignore_cache = reload && ignore_cache;
 	const uint64_t id = session->id;
 	const uint64_t seq = session->scriptlet_seq;
 	if (session->host_window)
@@ -2740,7 +2747,40 @@ void WebViewRuntime::Impl::BeginInitialNavigationWithScriptlet(Session *session,
 	}
 }
 
-void WebViewRuntime::Impl::ReloadSession(Session *session)
+void WebViewRuntime::Impl::ReloadWebView(Session *session, bool ignore_cache)
+{
+	if (!session || !session->webview)
+		return;
+	if (!ignore_cache) {
+		session->webview->Reload();
+		return;
+	}
+	// Bypass the HTTP cache for this reload only (DevTools Page.reload ignoreCache=true).
+	// Any failure falls back to the plain WebView2 reload so the button always refreshes.
+	const uint64_t id = session->id;
+	auto done = Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+		[this, id](HRESULT result, LPCWSTR) -> HRESULT {
+			if (SUCCEEDED(result))
+				return S_OK;
+			Log(LOG_DEBUG, "MuteAd: Page.reload(ignoreCache) 실패 (%s) — 일반 새로고침으로 대체합니다",
+			    HrString(result).c_str());
+			Session *current = FindSession(id);
+			if (current && current->webview)
+				current->webview->Reload();
+			return S_OK;
+		});
+	const HRESULT hr = session->webview->CallDevToolsProtocolMethod(
+		L"Page.reload", L"{\"ignoreCache\":true}", done.Get());
+	if (FAILED(hr)) {
+		Log(LOG_DEBUG, "MuteAd: CallDevToolsProtocolMethod(Page.reload) 실패 (%s) — 일반 새로고침으로 대체합니다",
+		    HrString(hr).c_str());
+		Session *current = FindSession(id);
+		if (current && current->webview)
+			current->webview->Reload();
+	}
+}
+
+void WebViewRuntime::Impl::ReloadSession(Session *session, bool ignore_cache)
 {
 	if (!session || !session->webview)
 		return;
@@ -2751,17 +2791,17 @@ void WebViewRuntime::Impl::ReloadSession(Session *session)
 	// without removing/re-adding the document-created scriptlet.
 	if (url == session->scriptlet_url && script == session->scriptlet_script &&
 	    (script.empty() || !session->scriptlet_script_id.empty())) {
-		session->webview->Reload();
+		ReloadWebView(session, ignore_cache);
 		return;
 	}
 	if (script.empty()) {
 		UpdateScriptletForUrl(session, url, true);
-		session->webview->Reload();
+		ReloadWebView(session, ignore_cache);
 		return;
 	}
 	// Script changed (for example crackle finished downloading): wait for the new
 	// registration to complete before the reload starts.
-	BeginInitialNavigationWithScriptlet(session, url, script, true);
+	BeginInitialNavigationWithScriptlet(session, url, script, true, ignore_cache);
 }
 
 void WebViewRuntime::Impl::VerifyScriptletExecution(Session *session)
@@ -3855,6 +3895,16 @@ void WebViewRuntime::Reload(uint64_t session_id)
 		if (!session)
 			return;
 		impl_->ReloadSession(session);
+	});
+}
+
+void WebViewRuntime::ReloadIgnoringCache(uint64_t session_id)
+{
+	impl_->PostTask([this, session_id] {
+		Session *session = impl_->FindSession(session_id);
+		if (!session)
+			return;
+		impl_->ReloadSession(session, true);
 	});
 }
 

@@ -44,6 +44,7 @@ constexpr const char *kKeySleepMode = "sleep_mode";
 constexpr const char *kKeyIsolatedAudio = "isolated_audio";
 constexpr const char *kKeyAudioProfile = "audio_profile";
 constexpr const char *kKeyReload = "mutead_reload";
+constexpr const char *kKeyReloadNoCache = "mutead_reload_no_cache";
 constexpr const char *kKeyInteractOpen = "mutead_interact_open";
 constexpr const char *kKeyOpenSettings = "mutead_open_settings";
 constexpr const char *kKeyStatsInfo = "mutead_stats_info";
@@ -984,6 +985,16 @@ bool OnReloadClicked(obs_properties_t *props, obs_property_t *property, void *pt
 	return false;
 }
 
+bool OnReloadNoCacheClicked(obs_properties_t *props, obs_property_t *property, void *ptr)
+{
+	(void)props;
+	(void)property;
+	MuteAdSource *data = static_cast<MuteAdSource *>(ptr);
+	if (data && data->session_id)
+		WebViewRuntime::Instance().ReloadIgnoringCache(data->session_id);
+	return false;
+}
+
 bool OnSaveCurrentUrlClicked(obs_properties_t *props, obs_property_t *property, void *ptr)
 {
 	(void)property;
@@ -1105,6 +1116,9 @@ obs_properties_t *SourceGetProperties(void *ptr, void *type_data)
 	obs_property_text_set_info_type(last_update, OBS_TEXT_INFO_NORMAL);
 
 	obs_properties_add_button2(props, kKeyReload, obs_module_text("MuteAdSource.Reload"), OnReloadClicked, data);
+	obs_property_t *reload_no_cache = obs_properties_add_button2(
+		props, kKeyReloadNoCache, obs_module_text("MuteAdSource.ReloadNoCache"), OnReloadNoCacheClicked, data);
+	obs_property_set_long_description(reload_no_cache, obs_module_text("MuteAdSource.ReloadNoCache.Tooltip"));
 	obs_properties_add_button2(props, kKeyInteractOpen, obs_module_text("MuteAdSource.InteractOpen"),
 				   OnInteractOpenClicked, data);
 	obs_properties_add_button2(props, kKeyOpenSettings, obs_module_text("MuteAdSource.OpenSettings"),

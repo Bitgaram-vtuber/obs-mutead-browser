@@ -154,6 +154,9 @@ public:
 	// Updates desired URL without navigating (used when saving the current page URL).
 	void SetDesiredUrl(uint64_t session_id, const std::string &url);
 	void Reload(uint64_t session_id);
+	// Reloads the active page while bypassing the HTTP cache (Page.reload ignoreCache=true),
+	// falling back to a normal reload when the DevTools protocol call fails.
+	void ReloadIgnoringCache(uint64_t session_id);
 	void SetSize(uint64_t session_id, uint32_t width, uint32_t height);
 	void SetFpsLimit(uint64_t session_id, uint32_t fps_limit);
 	void SetStreamVisible(uint64_t session_id, bool visible);
