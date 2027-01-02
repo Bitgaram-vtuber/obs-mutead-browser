@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Installer version (e.g. 0.1.2). Leave empty to auto-detect from the git tag, Cargo.toml, or the built-in fallback."
+        description: "Plugin + installer version (e.g. 1.2.3). Leave empty to auto-detect from the git tag, auto-release tag, Cargo.toml, or the built-in fallback."
         required: false
         default: ""
         type: string
@@ -29,8 +29,9 @@ env:
   # official release asset: https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1
   INNO_SETUP_VERSION: "7.1.1"
   INNO_SETUP_SHA256: "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
-  # Installer version used when no workflow_dispatch input / git tag / newer Cargo.toml is available.
-  MUTEAD_FALLBACK_VERSION: "1.2.2"
+  # Build version (plugin DLL + installer) used when no workflow_dispatch input /
+  # git tag / auto-release tag / newer Cargo.toml is available.
+  MUTEAD_FALLBACK_VERSION: "1.2.3"
 
 jobs:
   test:
@@ -103,6 +104,65 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      # Resolve the build version BEFORE CMake configure: the same value is compiled into
+      # the plugin DLL (MUTEAD_PLUGIN_VERSION) and passed to Inno Setup (MUTEAD_INSTALLER_VERSION),
+      # so the DLL and installer from one run can never drift apart.
+      - name: Resolve build version (plugin DLL + installer)
+        id: version
+        shell: pwsh
+        env:
+          DISPATCH_VERSION: ${{ inputs.version }}
+          MUTEAD_AUTO_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'chore(deps)') }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $fallback = "$env:MUTEAD_FALLBACK_VERSION"
+          $ver = $null
+          $source = ""
+          $raw = $env:DISPATCH_VERSION
+          if (-not [string]::IsNullOrWhiteSpace($raw)) {
+            $ver = ($raw.Trim() -replace '^[vV]', '')
+            $source = "workflow_dispatch input"
+          } elseif ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $ver = ($env:GITHUB_REF_NAME -replace '^[vV]', '')
+            $source = "git tag $env:GITHUB_REF_NAME"
+          } elseif ($env:MUTEAD_AUTO_RELEASE -eq 'true') {
+            # chore(deps) push to main: the auto-release job publishes this same target tag.
+            $autoTag = (& .github/scripts/resolve-auto-release-tag.ps1 | Select-Object -Last 1)
+            if ([string]::IsNullOrWhiteSpace($autoTag) -or $autoTag -notmatch '^v\d+\.\d+\.\d+$') {
+              throw "Auto-release tag resolution failed: '$autoTag'"
+            }
+            $ver = ($autoTag -replace '^v', '')
+            $source = "auto-release tag $autoTag"
+          } else {
+            # Cargo.toml is read, but only used when it is NEWER than the built-in fallback:
+            # the manifest can lag behind release tags (it still said 0.1.0 when v0.1.1 shipped).
+            $cargoLine = Select-String -Path "Cargo.toml" -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            if ($cargoLine) {
+              $cargoVer = $cargoLine.Matches[0].Groups[1].Value
+              try {
+                if ([version]$cargoVer -gt [version]$fallback) {
+                  $ver = $cargoVer
+                  $source = "Cargo.toml"
+                }
+              } catch {
+                Write-Host "Ignoring unparsable Cargo.toml version '$cargoVer'"
+              }
+            }
+            if (-not $ver) {
+              $ver = $fallback
+              $source = "built-in fallback"
+            }
+          }
+          # The installer's version resource accepts up to four numeric parts only.
+          if ($ver -notmatch '^\d+\.\d+(\.\d+)?(\.\d+)?') {
+            throw "Cannot derive a numeric build version from '$ver'"
+          }
+          $ver = $Matches[0]
+          Write-Host "MuteAd build version: $ver (from $source)"
+          Add-Content -Path $env:GITHUB_ENV -Value "MUTEAD_PLUGIN_VERSION=$ver" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "MUTEAD_INSTALLER_VERSION=$ver" -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$ver" -Encoding utf8
 
       - name: Set OBS workspace paths
         run: |
@@ -197,9 +257,15 @@ jobs:
           if (-not (Test-Path "$env:OBS_PREFIX\cmake\libobsConfig.cmake")) {
             throw "OBS SDK prefix is incomplete: $env:OBS_PREFIX"
           }
+          $pluginVersion = $env:MUTEAD_PLUGIN_VERSION
+          if ([string]::IsNullOrWhiteSpace($pluginVersion)) {
+            throw "MUTEAD_PLUGIN_VERSION is not set; the build version must be resolved before configuring"
+          }
           # No -G: CMake selects the latest installed Visual Studio generator on the runner.
+          # Pass the resolved build version so the DLL's MUTEAD_VERSION matches the installer.
           cmake -S . -B build -A x64 `
-            "-DCMAKE_PREFIX_PATH=$prefixPath"
+            "-DCMAKE_PREFIX_PATH=$prefixPath" `
+            "-DMUTEAD_PLUGIN_VERSION=$pluginVersion"
           if ($LASTEXITCODE -ne 0) { throw "MuteAd configure failed" }
 
       - name: Build MuteAd plugin
@@ -243,61 +309,6 @@ jobs:
       # ---------------------------------------------------------------------
       # Inno Setup 7 installer (MuteAd-windows-x64-setup.exe)
       # ---------------------------------------------------------------------
-      - name: Resolve installer version
-        id: version
-        shell: pwsh
-        env:
-          DISPATCH_VERSION: ${{ inputs.version }}
-          MUTEAD_AUTO_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'chore(deps)') }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $fallback = "$env:MUTEAD_FALLBACK_VERSION"
-          $ver = $null
-          $source = ""
-          $raw = $env:DISPATCH_VERSION
-          if (-not [string]::IsNullOrWhiteSpace($raw)) {
-            $ver = ($raw.Trim() -replace '^[vV]', '')
-            $source = "workflow_dispatch input"
-          } elseif ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $ver = ($env:GITHUB_REF_NAME -replace '^[vV]', '')
-            $source = "git tag $env:GITHUB_REF_NAME"
-          } elseif ($env:MUTEAD_AUTO_RELEASE -eq 'true') {
-            # chore(deps) push to main: the auto-release job publishes this same target tag.
-            $autoTag = (& .github/scripts/resolve-auto-release-tag.ps1 | Select-Object -Last 1)
-            if ([string]::IsNullOrWhiteSpace($autoTag) -or $autoTag -notmatch '^v\d+\.\d+\.\d+$') {
-              throw "Auto-release tag resolution failed: '$autoTag'"
-            }
-            $ver = ($autoTag -replace '^v', '')
-            $source = "auto-release tag $autoTag"
-          } else {
-            # Cargo.toml is read, but only used when it is NEWER than the built-in fallback:
-            # the manifest can lag behind release tags (it still said 0.1.0 when v0.1.1 shipped).
-            $cargoLine = Select-String -Path "Cargo.toml" -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
-            if ($cargoLine) {
-              $cargoVer = $cargoLine.Matches[0].Groups[1].Value
-              try {
-                if ([version]$cargoVer -gt [version]$fallback) {
-                  $ver = $cargoVer
-                  $source = "Cargo.toml"
-                }
-              } catch {
-                Write-Host "Ignoring unparsable Cargo.toml version '$cargoVer'"
-              }
-            }
-            if (-not $ver) {
-              $ver = $fallback
-              $source = "built-in fallback"
-            }
-          }
-          # The installer's version resource accepts up to four numeric parts only.
-          if ($ver -notmatch '^\d+\.\d+(\.\d+)?(\.\d+)?') {
-            throw "Cannot derive a numeric installer version from '$ver'"
-          }
-          $ver = $Matches[0]
-          Write-Host "MuteAd installer version: $ver (from $source)"
-          Add-Content -Path $env:GITHUB_ENV -Value "MUTEAD_INSTALLER_VERSION=$ver" -Encoding utf8
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$ver" -Encoding utf8
-
       - name: Install Inno Setup 7.1.1 (64-bit)
         shell: pwsh
         run: |
@@ -354,6 +365,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Write-Host "ISCC: $iscc"
           Write-Host "Version: $version"
+
+          # Guard against DLL/installer version drift: the version the DLL was configured with
+          # (MUTEAD_PLUGIN_VERSION in CMakeCache.txt) must equal the installer version.
+          $cacheFile = Join-Path $env:GITHUB_WORKSPACE "build\CMakeCache.txt"
+          if (-not (Test-Path -LiteralPath $cacheFile)) {
+            throw "build\CMakeCache.txt was not found; cannot verify the DLL version against the installer version"
+          }
+          $cacheLine = Select-String -Path $cacheFile -Pattern '^MUTEAD_PLUGIN_VERSION:[^=]*=(.*)$' | Select-Object -First 1
+          $dllVersion = if ($cacheLine) { $cacheLine.Matches[0].Groups[1].Value.Trim() } else { "" }
+          if ($dllVersion -ne $version) {
+            throw "DLL version '$dllVersion' (MUTEAD_PLUGIN_VERSION) does not match installer version '$version'"
+          }
+          Write-Host "DLL version matches installer version: $dllVersion"
 
           # Build the combined license screen text in RUNNER_TEMP so the portable package
           # stays clean and license text is not duplicated in the repository.
