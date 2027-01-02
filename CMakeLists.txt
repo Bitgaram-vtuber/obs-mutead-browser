@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BlueOak-1.0.0 OR GPL-2.0-or-later
 cmake_minimum_required(VERSION 3.28)
 
-project(mutead VERSION 1.2.3 LANGUAGES CXX)
+project(mutead VERSION 1.2.4 LANGUAGES CXX)
 
 # Plugin version compiled into the DLL (Settings header, update check, User-Agent).
 # CI passes -DMUTEAD_PLUGIN_VERSION=<resolved version> so the DLL and the installer built

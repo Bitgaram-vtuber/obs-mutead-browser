@@ -23,7 +23,7 @@
 ; App version. The CI workflow passes /DMyAppVersion=<version>; the default
 ; here matches the latest published release.
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.3"
+  #define MyAppVersion "1.2.4"
 #endif
 
 ; Folder holding the staged plugin files (mutead.dll, bin\64bit\mutead.dll,
